@@ -1,7 +1,7 @@
 // 展开面板：首页（每日推荐、我的歌单、推荐歌单、排行榜）、歌单、搜索、播放队列、正在播放、账号与设置。
 // 点开播放器时才加载。页面是一个栈：首页在底，其余页面推入，左上角返回。
 import {
-    api, store, settings, saveSettings, getLog, clearLog, gen, miniBar, resetFloatPosition, likes,
+    api, store, settings, saveSettings, getLog, clearLog, getLoads, clearLoads, gen, miniBar, resetFloatPosition, likes,
     setEntry, setGlass, setGlassFx, ENTRY_OPTIONS, GLASS_OPTIONS, GLASSFX_OPTIONS,
     unlock, isUnlocked, SERVER_MIN, versionLess, applyBusy,
 } from './index.js';
@@ -1393,11 +1393,14 @@ function options(key, items) {
 
 function renderSettings() {
     const ms = 'mediaSession' in navigator ? '可用' : '不可用，锁屏不显示歌名';
-    const log = getLog().slice().reverse().map((e) => {
-        const d = new Date(e.t);
-        const time = [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
-        return `${time} ${e.name}${e.detail ? ` ${e.detail}` : ''}`;
-    }).join('\n');
+    const clock = (t) => {
+        const d = new Date(t);
+        return [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
+    };
+    const log = getLog().slice().reverse().map(e => `${clock(e.t)} ${e.name}${e.detail ? ` ${e.detail}` : ''}`).join('\n');
+    const loads = getLoads().slice().reverse();
+    const killed = loads.filter(l => l.killed).length;
+    const loadText = loads.map(l => `${new Date(l.t).getMonth() + 1}/${new Date(l.t).getDate()} ${clock(l.t)} ${l.reason}`).join('\n');
     const minutes = [1, 3, 5, 10].map(n => `<option value="${n}" ${Number(settings.statusMinutes) === n ? 'selected' : ''}>${n} 分钟</option>`).join('');
     const sv = state.account?.pluginVersion || '';
     const serverLine = sv
@@ -1431,6 +1434,8 @@ function renderSettings() {
 
         <div class="nep-group-title">诊断</div>
         <div class="nep-group">
+            <div class="nep-hint">最近 ${loads.length} 次页面加载${killed ? `，其中 ${killed} 次是上次被系统结束后重新打开的（多半是手机内存不够）` : ''}。最新在上。</div>
+            <div class="nep-log">${esc(loadText || '（空）')}</div>
             <div class="nep-hint">Media Session ${ms}。${serverLine ? `${serverLine}。` : ''}事件日志保留最近 10 条，最新在上。</div>
             <div class="nep-log">${esc(log || '（空）')}</div>
             <div class="nep-btn-row"><button type="button" class="nep-btn nep-btn-sm" data-act="log-refresh">刷新</button>
@@ -1874,6 +1879,7 @@ function onClick(e) {
         case 'log-refresh': return void renderBody();
         case 'log-clear':
             clearLog();
+            clearLoads();
             return void renderBody();
         case 'shutdown':
             engine.stopAndClear();

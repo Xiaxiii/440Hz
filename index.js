@@ -11,6 +11,8 @@ const KEYS = {
     silent: 'nep:v1:silent',
     floatPos: 'nep:v1:float-pos',
     dismissed: 'nep:v1:dismissed',
+    life: 'nep:v1:life',
+    loads: 'nep:v1:loads',
 };
 const DEFAULT_SETTINGS = {
     skipTrial: true,
@@ -1619,16 +1621,97 @@ function addMenuItem() {
     menu.appendChild(item);
 }
 
+/** 恢复迷你播放条；返回一句说明，写进「页面加载」那条日志。 */
 function restoreMiniBar() {
     if (store.get(KEYS.silent)) {
-        log('页面加载', '上次在静音播放');
         miniBar.set({ title: '静音播放', artist: '', needTap: true, note: '点「继续播放」接着静音播放' });
-        return;
+        return '上次在静音播放';
     }
     const now = store.get(KEYS.now);
-    if (!now || !now.title) return;
-    log('页面加载', `上次保存于 ${Math.round((Date.now() - (now.savedAt || 0)) / 60000)} 分钟前`);
+    if (!now || !now.title) return '';
     miniBar.set({ title: now.title, artist: now.artist || '', needTap: true, note: '点「继续播放」接着听' });
+    return `播放进度保存于 ${minutesAgo(now.savedAt)}`;
+}
+
+// ---------- 页面为什么重新加载 ----------
+// 正常离开（手动刷新、关标签页、跳走）浏览器会发 pagehide，这时记下「正常关闭」；
+// 页面被 iOS 结束（多半是内存不够）时什么事件都来不及发。所以下次加载时，没有「正常关闭」记录的，
+// 就是被系统结束的。页面开着时每分钟记一次心跳，用来估计是什么时候被结束的。
+
+const LIFE_BEAT = 60000;
+
+function minutesAgo(t) {
+    const m = Math.round((Date.now() - (t || 0)) / 60000);
+    if (!t || m < 0) return '时间不明';
+    if (m < 1) return '不到 1 分钟前';
+    if (m < 120) return `${m} 分钟前`;
+    return `${Math.round(m / 60)} 小时前`;
+}
+
+function loadReason(prev) {
+    let nav = '';
+    try {
+        nav = performance.getEntriesByType('navigation')[0]?.type || '';
+    } catch {
+        // 老浏览器没有这个接口
+    }
+    if (!prev) return '首次记录（还没有上一次的数据）';
+    if (prev.closed) return nav === 'reload' ? '正常：手动刷新' : '正常：重新打开';
+    const when = `大约${minutesAgo(prev.beat).replace(/^(\d)/, ' $1')}`;
+    if (!prev.hidden) return `⚠ 上次被系统结束（${when}，当时页面开着）。多半是手机内存不够`;
+    const away = Math.max(0, Math.round(((prev.beat || 0) - (prev.hiddenAt || 0)) / 60000));
+    return `⚠ 上次被系统结束（${when}，当时已离开页面约 ${away} 分钟）。多半是内存不够被回收，或在后台划掉了 Safari`;
+}
+
+/** 最近 5 次页面加载的原因，单独保存：事件日志只留 10 条，来回切换几次就会把它挤掉。 */
+export function getLoads() {
+    return store.get(KEYS.loads, []) || [];
+}
+
+export function clearLoads() {
+    store.remove(KEYS.loads);
+}
+
+function trackLife() {
+    const prev = store.get(KEYS.life);
+    const reason = loadReason(prev);
+    store.set(KEYS.loads, [...getLoads(), { t: Date.now(), reason, killed: !!prev && !prev.closed }].slice(-5));
+    const life = { start: Date.now(), beat: Date.now(), hidden: document.hidden, hiddenAt: document.hidden ? Date.now() : 0, closed: false };
+    const save = () => store.set(KEYS.life, life);
+    save();
+    setInterval(() => {
+        life.beat = Date.now();
+        save();
+    }, LIFE_BEAT);
+    document.addEventListener('visibilitychange', () => {
+        life.hidden = document.hidden;
+        life.hiddenAt = document.hidden ? Date.now() : 0;
+        life.beat = Date.now();
+        save();
+    });
+    window.addEventListener('pagehide', () => {
+        life.closed = true;
+        save();
+    });
+    // 从往返缓存里恢复时页面没有重新加载，接着算这一次
+    window.addEventListener('pageshow', (e) => {
+        if (!e.persisted) return;
+        life.closed = false;
+        life.beat = Date.now();
+        save();
+    });
+    return reason;
+}
+
+/** 给收纳球等独立脚本用的接口：它们不在扩展里，拿不到模块导出。 */
+function exposeApi() {
+    globalThis.neteasePlayer = Object.freeze({
+        get float() {
+            return miniBar.float;
+        },
+        expandFloat,
+        openPanel,
+    });
 }
 
 // 手动装过一份、又用「安装扩展」装了一份时，只让先加载的那份运行
@@ -1645,8 +1728,9 @@ if (globalThis.__neteasePlayerLoaded) {
     addMenuItem();
     addSettingsDrawer();
     bindGenerationEvents();
-    restoreMiniBar();
+    const reason = trackLife();
+    const last = restoreMiniBar();
+    log('页面加载', last ? `${reason}；${last}` : reason);
     miniBar.apply();
-    // 收纳球和魔棒菜单整理在单独的小文件里，不阻塞上面的启动
-    import('./dock.js').then(m => m.initDock()).catch(err => console.error('[netease-player] 收纳模块加载失败', err));
+    exposeApi();
 }

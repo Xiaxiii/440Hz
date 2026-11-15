@@ -1,10 +1,130 @@
-// 收纳 —— 两项功能，各自可在扩展设置里关闭：
-// 1. 收纳球：贴在屏幕边上的小把手。别的扩展的悬浮球（以及本扩展的播放胶囊）收进来后从屏幕上隐去，
+// 收纳球 + 魔棒菜单编排 —— 酒馆助手脚本（原先是网易云播放器扩展里的 dock.js，现在单独成脚本）
+//
+// 用法：酒馆助手 → 脚本库 → 新建脚本 → 把整个文件粘贴进去 → 打开开关。不需要刷新页面。
+// 关掉脚本开关，把手、面板、菜单里的「编排」「更多」一起收掉，被收纳的悬浮球恢复显示。
+// 已收纳的悬浮球、把手位置和菜单的置顶 / 折叠都存在浏览器里（和以前同一份），换成脚本后不用重新设置。
+//
+// 1. 收纳球：贴在屏幕边上的小把手。别的扩展的悬浮球（以及网易云播放器的胶囊）收进来后从屏幕上隐去，
 //    点把手展开小面板，再点图标即可使用原来的功能。隐去只用样式，不移动、不删除原元素，原扩展照常运行。
 // 2. 魔棒菜单编排：保持原有的单列样式，可把常用项置顶、少用项折叠进「更多」。
 //    只改顺序和显隐，不动菜单项本身和它们的点击处理。
 
-import { store, onTap, topLine, resetTopLine, miniBar, expandFloat, openPanel } from './index.js';
+// ===== 开关：不想要哪一项，把 true 改成 false =====
+const 开关 = {
+    收纳球: true,
+    魔棒编排: true,
+};
+// =================================================
+
+(function () {
+const MAIN = function (TOKEN, SWITCH) {
+
+const W = (() => {
+    try {
+        if (window.parent && window.parent !== window && window.parent.document) return window.parent;
+    } catch (e) { /* 跨域时留在本窗口 */ }
+    return window;
+})();
+
+// 脚本被重新运行时，先把上一次的清理干净，避免重复
+try { W.__kfcDock?.destroy(); } catch (e) { /* 旧的一份已损坏，忽略 */ }
+
+// 旧版网易云播放器扩展自带这两项功能；两份同时跑会出两个把手
+if (W.__kfcDockLoaded) {
+    W.toastr?.warning('网易云播放器扩展里的收纳功能还在，请先把扩展更新到 0.8.0 以上再用这个脚本', '收纳脚本未启动', { timeOut: 10000 });
+    return;
+}
+
+(function (window, document) {
+
+const getComputedStyle = (el) => window.getComputedStyle(el);
+const requestAnimationFrame = (fn) => window.requestAnimationFrame(fn);
+const cancelAnimationFrame = (id) => window.cancelAnimationFrame(id);
+const setTimeout = (fn, ms) => window.setTimeout(fn, ms);
+const clearTimeout = (id) => window.clearTimeout(id);
+const { MutationObserver, PointerEvent, MouseEvent, CSS, XMLSerializer } = window;
+
+const dockOn = !!SWITCH.dock;
+const menuOn = !!SWITCH.menu;
+
+// ---------- 小工具（原先从播放器扩展里取） ----------
+
+const store = {
+    get(key, fallback = null) {
+        try {
+            const raw = window.localStorage.getItem(key);
+            return raw == null ? fallback : JSON.parse(raw);
+        } catch {
+            return fallback;
+        }
+    },
+    set(key, value) {
+        try {
+            window.localStorage.setItem(key, JSON.stringify(value));
+        } catch {
+            // 存储不可用时只是记不住
+        }
+    },
+};
+
+/** 网易云播放器提供的接口（播放器 0.8.0 起有）；没装播放器时为 undefined。 */
+const nep = () => window.neteasePlayer;
+
+// 触屏上的点按由指针事件直接判定，不等浏览器合成 click；抬手后补来的那次 click 在捕获阶段丢弃，
+// 否则面板换了内容后，它会落到正好在手指下面的新按钮上。
+const TAP_SLOP = 8;
+let ghost = null;
+
+function swallowGhostClick(e) {
+    if (!ghost || window.performance.now() > ghost.until) return;
+    if (Math.hypot(e.clientX - ghost.x, e.clientY - ghost.y) > 30) return;
+    ghost = null;
+    e.stopPropagation();
+    e.preventDefault();
+}
+
+function onTap(node, fn) {
+    let down = null;
+    node.addEventListener('pointerdown', (e) => {
+        down = e.pointerType === 'mouse' ? null : { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp };
+    });
+    node.addEventListener('pointercancel', () => {
+        down = null;
+    });
+    node.addEventListener('pointerup', (e) => {
+        const d = down;
+        down = null;
+        if (!d || e.pointerId !== d.id || e.timeStamp - d.t > 700) return;
+        if (Math.hypot(e.clientX - d.x, e.clientY - d.y) >= TAP_SLOP) return;
+        ghost = { x: e.clientX, y: e.clientY, until: window.performance.now() + 500 };
+        fn(e);
+    });
+    // 鼠标、键盘和读屏软件走 click
+    node.addEventListener('click', fn);
+}
+
+let topLineCache = null;
+
+/** 顶栏下沿离屏幕顶端多少像素（各美化主题的顶栏高度不同，按实际排版量，最多算到屏幕高度的四成）。 */
+function topLine() {
+    if (topLineCache != null) return topLineCache;
+    let bottom = 0;
+    for (const id of ['top-settings-holder', 'top-bar']) {
+        const node = document.getElementById(id);
+        if (!node) continue;
+        const r = node.getBoundingClientRect();
+        if (r.width < 1 || r.height < 1 || r.top > window.innerHeight * 0.3) continue;
+        const cs = getComputedStyle(node);
+        if (cs.visibility === 'hidden' || Number(cs.opacity) === 0) continue;
+        bottom = Math.max(bottom, r.bottom);
+    }
+    topLineCache = Math.round(Math.max(0, Math.min(bottom, window.innerHeight * 0.4)));
+    return topLineCache;
+}
+
+function resetTopLine() {
+    topLineCache = null;
+}
 
 const KEY = 'kfc:v1:dock';
 const DEFAULTS = {
@@ -152,7 +272,7 @@ function applyStow() {
         document.head.appendChild(style);
     }
     const rule = '{visibility:hidden!important;opacity:0!important;pointer-events:none!important;clip-path:inset(50%)!important}';
-    style.textContent = prefs.dock
+    style.textContent = dockOn
         ? prefs.items.filter(it => it.on && validSelector(it.sel)).map(it => `${it.sel}:not(.kfc-peek)${rule}`).join('\n')
         : '';
 }
@@ -179,7 +299,7 @@ function partFor(el) {
 }
 
 /** 给元素生成一个尽量稳定、且只匹配它一个的选择器；做不到唯一时返回 null。 */
-export function selectorFor(el) {
+function selectorFor(el) {
     const parts = [];
     let node = el;
     while (node && node !== document.body && node !== document.documentElement) {
@@ -317,9 +437,9 @@ function peek(el) {
 
 /** 播放胶囊：唤出后原地展开成播放卡片，卡片收回胶囊时一并隐去。 */
 function useNep() {
-    const el = miniBar.float;
+    const el = nep()?.float;
     if (!el || el.hidden) {
-        openPanel();
+        nep()?.openPanel();
         return;
     }
     unpeek();
@@ -330,7 +450,7 @@ function useNep() {
     });
     observer.observe(el, { attributes: true, attributeFilter: ['class', 'data-state'] });
     peekCleanup = () => observer.disconnect();
-    expandFloat();
+    nep().expandFloat();
     if (el.dataset.state !== 'mid') unpeek(); // 没能展开（比如完整面板开着）
 }
 
@@ -369,7 +489,7 @@ function useItem(item) {
         if (item.sel === NEP_SEL) return useNep();
         const el = document.querySelector(item.sel);
         if (!el) {
-            globalThis.toastr?.info(`「${item.name}」当前不在页面上，所属扩展可能未启用或未加载`);
+            window.toastr?.info(`「${item.name}」当前不在页面上，所属扩展可能未启用或未加载`);
             return;
         }
         if (item.mode === 'peek') peek(el);
@@ -410,15 +530,18 @@ function createHandle() {
     document.body.appendChild(handle);
     placeHandle();
     bindHandleDrag();
-    let resizeFrame = 0;
-    window.addEventListener('resize', () => {
-        if (resizeFrame) return;
-        resizeFrame = requestAnimationFrame(() => {
-            resizeFrame = 0;
-            resetTopLine();
-            placeHandle();
-            if (panel && !panel.hidden) placePanel();
-        });
+    window.addEventListener('resize', onResize);
+}
+
+let resizeFrame = 0;
+
+function onResize() {
+    if (resizeFrame) return;
+    resizeFrame = requestAnimationFrame(() => {
+        resizeFrame = 0;
+        resetTopLine();
+        placeHandle();
+        if (panel && !panel.hidden) placePanel();
     });
 }
 
@@ -635,7 +758,10 @@ function addItem(item) {
  * 盖一层透明遮罩接住点按，用 elementsFromPoint 找遮罩下面的元素：点选期间页面上任何元素都收不到事件，
  * 不会误触发原扩展的功能。
  */
+let stopPick = null;
+
 function startPick() {
+    stopPick?.();
     closePanel();
     unpeek();
     const overlay = document.createElement('div');
@@ -682,6 +808,7 @@ function startPick() {
     const TYPES = ['pointerdown', 'pointerup', 'pointercancel', 'mousedown', 'mouseup', 'click', 'dblclick', 'touchstart', 'touchend', 'contextmenu'];
     for (const t of TYPES) window.addEventListener(t, block, { capture: true, passive: false });
     const finish = () => {
+        stopPick = null;
         for (const t of TYPES) window.removeEventListener(t, block, { capture: true, passive: false });
         document.removeEventListener('keydown', onKey2, true);
         overlay.remove();
@@ -715,6 +842,7 @@ function startPick() {
         if (CORE_IDS.has(root.id) || root.closest('#sheld,#top-settings-holder')) return tip('酒馆自身界面不可收纳');
         show(root);
     };
+    stopPick = finish;
     tip('请点按要收纳的悬浮元素');
     document.addEventListener('keydown', onKey2, true);
     bar.addEventListener('click', (e) => {
@@ -730,7 +858,7 @@ function startPick() {
         const name = (bar.querySelector('input')?.value || '').trim().slice(0, 12) || guessName(chosen);
         addItem({ sel, name, icon: sel === NEP_SEL ? '<i class="fa-solid fa-music"></i>' : iconOf(chosen), path: hit && chosen.contains(hit) ? pathTo(chosen, hit) : [] });
         finish();
-        globalThis.toastr?.success(`已收纳「${name}」`);
+        window.toastr?.success(`已收纳「${name}」`);
         openDockPanel('grid');
     });
 }
@@ -752,7 +880,7 @@ function isWrap(child) {
 function tagMenu() {
     menuFrame = 0;
     const menu = document.getElementById('extensionsMenu');
-    if (!menu || !prefs.menu) return;
+    if (!menu || !menuOn) return;
     let hidden = 0;
     const tag = (el) => {
         if (el.classList.contains('kfc-ctrl') || el.classList.contains('kfc-hint')) return;
@@ -878,7 +1006,7 @@ function onEditPress(e) {
 function applyMenu() {
     const menu = document.getElementById('extensionsMenu');
     if (!menu) return false;
-    if (!prefs.menu) {
+    if (!menuOn) {
         menuObserver?.disconnect();
         menuObserver = null;
         menu.removeAttribute('data-kfc-layout');
@@ -905,72 +1033,80 @@ function applyMenu() {
     return true;
 }
 
+let menuTimer = 0;
+
 function waitForMenu(tries = 0) {
+    menuTimer = 0;
     if (applyMenu() || tries > 20) return;
-    setTimeout(() => waitForMenu(tries + 1), 500);
+    menuTimer = setTimeout(() => waitForMenu(tries + 1), 500);
 }
 
-// ---------- 开关 ----------
+// ---------- 启动与清理 ----------
 
-function applyDock() {
-    applyStow();
-    if (prefs.dock && !handle) createHandle();
-    if (handle) handle.hidden = !prefs.dock;
-    if (!prefs.dock) {
-        closePanel();
-        unpeek();
+function destroy() {
+    stopPick?.();
+    closePanel();
+    unpeek();
+    clearTimeout(menuTimer);
+    menuTimer = 0;
+    if (resizeFrame) cancelAnimationFrame(resizeFrame);
+    if (menuFrame) cancelAnimationFrame(menuFrame);
+    resizeFrame = menuFrame = 0;
+    window.removeEventListener('resize', onResize);
+    document.removeEventListener('click', swallowGhostClick, true);
+    const menu = document.getElementById('extensionsMenu');
+    if (menu) {
+        menuObserver?.disconnect();
+        menuObserver = null;
+        setMenuEdit(menu, false);
+        menu.removeAttribute('data-kfc-layout');
+        menu.removeAttribute('data-kfc-more');
+        menu.querySelectorAll('.kfc-ctrl,.kfc-hint').forEach(n => n.remove());
+        menu.querySelectorAll('.kfc-item,.kfc-wrap').forEach((n) => {
+            n.classList.remove('kfc-item', 'kfc-wrap');
+            delete n.dataset.kfcKey;
+            delete n.dataset.kfcState;
+        });
     }
+    handle?.remove();
+    panel?.remove();
+    handle = panel = null;
+    for (const id of ['kfc-style', 'kfc-stow']) document.getElementById(id)?.remove();
+    if (window.__kfcDock?.token === TOKEN) delete window.__kfcDock;
 }
 
-export function getDockPrefs() {
-    return prefs;
-}
+window.__kfcDock = { token: TOKEN, destroy };
+injectStyle();
+document.addEventListener('click', swallowGhostClick, true);
+applyStow();
+if (dockOn) createHandle();
+if (menuOn) waitForMenu();
 
-export function setDockOption(name, value) {
-    prefs[name] = value;
-    save();
-    if (name === 'dock') applyDock();
-    else applyMenu();
-}
+})(W, W.document);
+};
 
-export function resetHandle() {
-    prefs.pos = { ...DEFAULTS.pos };
-    save();
-    resetTopLine();
-    placeHandle();
+// ---------- 把整个功能搬到酒馆页面本身去运行 ----------
+// 酒馆助手的脚本跑在隐形小窗口里，小窗口一旦被回收，绑在按钮上的点击功能就会全部失效。
+// 所以把代码放进酒馆页面里运行，不跟着小窗口一起失效。
+const SWITCH = { dock: 开关.收纳球 !== false, menu: 开关.魔棒编排 !== false };
+let host = window;
+try { if (window.parent && window.parent !== window && window.parent.document) host = window.parent; } catch (e) { /* 留在本窗口 */ }
+const token = 't' + Date.now() + Math.random().toString(36).slice(2);
+let moved = false;
+if (host !== window) {
+    try {
+        const sc = host.document.createElement('script');
+        sc.textContent = '(' + MAIN.toString() + ')(' + JSON.stringify(token) + ',' + JSON.stringify(SWITCH) + ');';
+        host.document.head.appendChild(sc);
+        sc.remove();
+        moved = !!(host.__kfcDock && host.__kfcDock.token === token) || !!host.__kfcDockLoaded;
+    } catch (e) { /* 退回在本窗口运行 */ }
 }
+if (!moved) MAIN(token, SWITCH);
 
-function addSettingsDrawer() {
-    const host = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
-    if (!host || document.getElementById('kfc-settings')) return;
-    const el = document.createElement('div');
-    el.id = 'kfc-settings';
-    el.className = 'inline-drawer';
-    el.innerHTML = `
-        <div class="inline-drawer-toggle inline-drawer-header">
-            <b>收纳</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
-        </div>
-        <div class="inline-drawer-content">
-            <label class="checkbox_label"><input type="checkbox" data-opt="dock"><span>收纳球：贴边把手，收纳悬浮球与播放胶囊</span></label>
-            <label class="checkbox_label"><input type="checkbox" data-opt="menu"><span>魔棒菜单编排：常用项置顶，少用项折叠</span></label>
-            <div class="flex-container">
-                <div class="menu_button menu_button_icon" data-act="reset"><i class="fa-solid fa-arrows-to-dot"></i><span>收纳球归位</span></div>
-            </div>
-            <small>收纳：点收纳球 →「拾取」→ 点按屏幕上的悬浮球。编排：打开魔棒菜单 →「编排」→ 点按条目切换置顶或折叠。</small>
-        </div>`;
-    host.appendChild(el);
-    for (const box of el.querySelectorAll('[data-opt]')) {
-        box.checked = !!prefs[box.dataset.opt];
-        box.addEventListener('change', () => setDockOption(box.dataset.opt, box.checked));
-    }
-    el.querySelector('[data-act=reset]').addEventListener('click', () => resetHandle());
-}
-
-export function initDock() {
-    if (globalThis.__kfcDockLoaded) return;
-    globalThis.__kfcDockLoaded = true;
-    injectStyle();
-    applyDock();
-    waitForMenu();
-    addSettingsDrawer();
-}
+// 在酒馆助手里关掉这个脚本时（小窗口被卸载），把把手、面板、菜单改动一起收掉，不用刷新页面。
+// 脚本重新运行时会先装好新的一份，旧窗口卸载时这里认出不是自己那份，就不会误删。
+window.addEventListener('pagehide', () => {
+    try { if (host.__kfcDock && host.__kfcDock.token === token) host.__kfcDock.destroy(); } catch (e) { /* 页面已不在 */ }
+});
+})();

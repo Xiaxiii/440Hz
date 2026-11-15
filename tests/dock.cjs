@@ -1,7 +1,9 @@
-// 收纳球、魔棒菜单编排、悬浮胶囊拖动上限的端到端测试。环境与 e2e.cjs 相同（见 tests/README.md），不需要网易云替身的数据。
+// 收纳球、魔棒菜单编排（scripts/dock-script.js，酒馆助手脚本）、悬浮胶囊拖动上限的端到端测试。
+// 环境与 e2e.cjs 相同（见 tests/README.md），不需要网易云替身的数据。脚本在页面加载后直接注入，相当于酒馆助手运行它。
 const { chromium, devices } = require(process.env.PLAYWRIGHT || 'playwright');
 const B = process.env.ST_URL || 'http://127.0.0.1:8123';
 const OUT = process.env.OUT_DIR || __dirname;
+const DOCK_SCRIPT = require('fs').readFileSync(require('path').join(__dirname, '../scripts/dock-script.js'), 'utf8');
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 let failures = 0;
 const check = (cond, msg) => { console.log(`${cond ? 'PASS' : 'FAIL'} ${msg}`); if (!cond) failures++; };
@@ -36,7 +38,9 @@ const FAKE_BALL = () => {
   });
   const load = async () => {
     await page.goto(B + '/');
-    await page.waitForSelector('#kfc-handle', { timeout: 60000 });
+    await page.waitForFunction(() => window.neteasePlayer, null, { timeout: 60000 });
+    await page.addScriptTag({ content: DOCK_SCRIPT });
+    await page.waitForSelector('#kfc-handle', { timeout: 10000 });
     await sleep(2500);
     for (let k = 0; k < 5 && await page.$('dialog.popup[open]'); k++) {
       const btn = await page.$('dialog.popup[open] .popup-button-cancel:visible, dialog.popup[open] .popup-button-ok:visible, dialog.popup[open] .popup-button-close:visible');
@@ -227,18 +231,15 @@ const FAKE_BALL = () => {
   await load();
   check(await page.$eval('.mcd-ball', b => getComputedStyle(b).visibility === 'hidden'), '刷新后悬浮球仍隐去');
   check(await page.$eval('#kfc-handle', b => b.dataset.side) === 'left', '刷新后把手仍在左侧');
-  await page.evaluate(() => {
-    document.querySelector('#kfc-settings [data-opt=dock]').click();
-    document.querySelector('#kfc-settings [data-opt=menu]').click();
-  });
+  await page.evaluate(() => window.__kfcDock.destroy());
   await sleep(300);
   const off = await page.evaluate(() => ({
     ball: getComputedStyle(document.querySelector('.mcd-ball')).visibility,
-    handle: document.getElementById('kfc-handle').hidden,
+    handle: !!document.getElementById('kfc-handle'),
     layout: document.getElementById('extensionsMenu').dataset.kfcLayout || null,
-    ctrls: document.querySelectorAll('#extensionsMenu .kfc-ctrl').length,
+    ctrls: document.querySelectorAll('#extensionsMenu .kfc-ctrl, #extensionsMenu .kfc-item').length,
   }));
-  check(off.ball === 'visible' && off.handle && !off.layout && !off.ctrls, `扩展设置里关掉两项后页面恢复原样: ${JSON.stringify(off)}`);
+  check(off.ball === 'visible' && !off.handle && !off.layout && !off.ctrls, `关掉脚本后页面恢复原样: ${JSON.stringify(off)}`);
   check(errors.length === 0, `页面没有报错 ${JSON.stringify(errors)}`);
 
   await browser.close();

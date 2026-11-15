@@ -14,7 +14,7 @@ mkdir -p plugins/netease-player/node_modules/@neteasecloudmusicapienhanced
 cp ../server/netease-player/* plugins/netease-player/
 cp -r ../tests/fake-ncm plugins/netease-player/node_modules/@neteasecloudmusicapienhanced/api
 mkdir -p public/scripts/extensions/third-party/netease-player
-cp ../manifest.json ../index.js ../engine.js ../panel.js ../dock.js public/scripts/extensions/third-party/netease-player/
+cp ../manifest.json ../index.js ../engine.js ../panel.js public/scripts/extensions/third-party/netease-player/
 # 也可以测「安装扩展」的 Git 安装：酒馆启动后 POST /api/extensions/install {"url": "<仓库地址>"}，
 # 本地仓库需要用 smart HTTP 提供（酒馆用 --depth=1 克隆，dumb HTTP 不支持）
 
@@ -25,7 +25,7 @@ mkdir -p /tmp/songs && (cd /tmp/songs && python3 /path/to/repo/tests/make-songs.
 export NEP_FAKE_STATE=/tmp/nep-fake-state
 node server.js &
 PLAYWRIGHT=/path/to/playwright node ../tests/e2e.cjs
-PLAYWRIGHT=/path/to/playwright node ../tests/dock.cjs   # 收纳球、魔棒菜单编排、胶囊拖动上限
+PLAYWRIGHT=/path/to/playwright node ../tests/dock.cjs   # 收纳球、魔棒菜单编排（脚本由测试注入）、胶囊拖动上限
 ```
 
 覆盖：启动阶段的请求数、面板懒加载、搜索播放、换歌（胶囊下一首键、底部条左滑、「正在播放」的列表键进播放队列点歌、歌单行尾直接播放）、Media Session metadata、生成状态（事件和 `data-generating` 备用信号）、
@@ -35,4 +35,4 @@ PLAYWRIGHT=/path/to/playwright node ../tests/dock.cjs   # 收纳球、魔棒菜�
 
 iOS 后台行为（锁屏连续播放、锁屏刷新 metadata、提示音是否打断）只能在 iPhone 上实测，见根目录 README 的测试清单。
 
-`dock.cjs` 覆盖：胶囊拖不到顶栏上面、顶栏变高后按新下沿重算、魔棒菜单保持单列、编排状态（含按下即开、抬手即开、文档捕获点击的菜单项均不执行原功能、不关菜单、置顶和折叠、「更多」）、退出编排后原功能照常、点外面关菜单、拾取收纳别的扩展的悬浮球（含 z-index 取最大值、挂在 <html> 下、按下即打开的悬浮球，拾取时不被触发）、点图标触发原悬浮球且其弹出面板不被关掉、「唤出」模式、收纳播放胶囊后原地展开与随卡片收回、把手贴边与上限、空闲时菜单无改动（不空转）、刷新后保持、关闭两项后恢复原样。
+`dock.cjs` 在页面加载后注入 `scripts/dock-script.js`（相当于酒馆助手运行它），覆盖：胶囊拖不到顶栏上面、顶栏变高后按新下沿重算、魔棒菜单保持单列、编排状态（含按下即开、抬手即开、文档捕获点击的菜单项均不执行原功能、不关菜单、置顶和折叠、「更多」）、退出编排后原功能照常、点外面关菜单、拾取收纳别的扩展的悬浮球（含 z-index 取最大值、挂在 <html> 下、按下即打开的悬浮球，拾取时不被触发）、点图标触发原悬浮球且其弹出面板不被关掉、「唤出」模式、收纳播放胶囊后原地展开与随卡片收回、把手贴边与上限、空闲时菜单无改动（不空转）、刷新后保持、关掉脚本后恢复原样。
