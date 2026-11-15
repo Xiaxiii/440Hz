@@ -1,9 +1,9 @@
-// 收纳球、魔棒菜单编排（scripts/dock-script.js，酒馆助手脚本）、悬浮胶囊拖动上限的端到端测试。
+// 小哆啦（收纳球、魔棒菜单编排，scripts/xiaoduola.js，酒馆助手脚本）、悬浮胶囊拖动上限的端到端测试。
 // 环境与 e2e.cjs 相同（见 tests/README.md），不需要网易云替身的数据。脚本在页面加载后直接注入，相当于酒馆助手运行它。
 const { chromium, devices } = require(process.env.PLAYWRIGHT || 'playwright');
 const B = process.env.ST_URL || 'http://127.0.0.1:8123';
 const OUT = process.env.OUT_DIR || __dirname;
-const DOCK_SCRIPT = require('fs').readFileSync(require('path').join(__dirname, '../scripts/dock-script.js'), 'utf8');
+const DOCK_SCRIPT = require('fs').readFileSync(require('path').join(__dirname, '../scripts/xiaoduola.js'), 'utf8');
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 let failures = 0;
 const check = (cond, msg) => { console.log(`${cond ? 'PASS' : 'FAIL'} ${msg}`); if (!cond) failures++; };

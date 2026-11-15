@@ -1,11 +1,14 @@
-// 收纳球 + 魔棒菜单编排 —— 酒馆助手脚本（原先是网易云播放器扩展里的 dock.js，现在单独成脚本）
+// 小哆啦 —— 收纳球 + 魔棒菜单编排，酒馆助手脚本（原先是网易云播放器扩展里的 dock.js）
 //
 // 用法：酒馆助手 → 脚本库 → 新建脚本 → 把整个文件粘贴进去 → 打开开关。不需要刷新页面。
-// 关掉脚本开关，把手、面板、菜单里的「编排」「更多」一起收掉，被收纳的悬浮球恢复显示。
+// 关掉脚本开关，把手、面板、菜单里的「编排」「更多」一起收掉，所有悬浮球回到原来的样子。
 // 已收纳的悬浮球、把手位置和菜单的置顶 / 折叠都存在浏览器里（和以前同一份），换成脚本后不用重新设置。
 //
-// 1. 收纳球：贴在屏幕边上的小把手。别的扩展的悬浮球（以及网易云播放器的胶囊）收进来后从屏幕上隐去，
-//    点把手展开小面板，再点图标即可使用原来的功能。隐去只用样式，不移动、不删除原元素，原扩展照常运行。
+// 1. 收纳球：贴在屏幕边上的小把手。别的扩展、脚本的悬浮球（以及网易云播放器的胶囊）交给小哆啦管，每个可选：
+//    - 收纳：从屏幕上隐去，点把手展开小面板，再点图标使用；
+//    - 吸附：像小哆啦一样贴在屏幕边上、藏起一半，轻点滑出来再用，按住可拖到另一边；
+//    - 原位：照常显示在原来的地方，小面板里同样可以点。
+//    只用样式，不删除原元素，原扩展照常运行。
 // 2. 魔棒菜单编排：保持原有的单列样式，可把常用项置顶、少用项折叠进「更多」。
 //    只改顺序和显隐，不动菜单项本身和它们的点击处理。
 
@@ -31,7 +34,7 @@ try { W.__kfcDock?.destroy(); } catch (e) { /* 旧的一份已损坏，忽略 */
 
 // 旧版网易云播放器扩展自带这两项功能；两份同时跑会出两个把手
 if (W.__kfcDockLoaded) {
-    W.toastr?.warning('网易云播放器扩展里的收纳功能还在，请先把扩展更新到 0.8.0 以上再用这个脚本', '收纳脚本未启动', { timeOut: 10000 });
+    W.toastr?.warning('网易云播放器扩展里的收纳功能还在，请先把扩展更新到 0.8.0 以上再用这个脚本', '小哆啦未启动', { timeOut: 10000 });
     return;
 }
 
@@ -131,12 +134,18 @@ const DEFAULTS = {
     dock: true, // 收纳球
     menu: true, // 魔棒菜单编排
     pos: { side: 'right', y: 0.42 },
-    items: [], // { sel, name, icon, path, mode: 'click' | 'peek', on }
+    items: [], // { sel, name, icon, path, mode: 'click' | 'peek', show: 'stow' | 'snap' | 'free', snap: { side, y } }
     menuStates: {}, // 菜单项 → 'pin' 置顶 | 'hide' 折叠进「更多」
 };
 
 const prefs = { ...DEFAULTS, ...(store.get(KEY) || {}) };
 const save = () => store.set(KEY, prefs);
+// 旧数据只有 on：true 是隐匿（现在叫收纳），false 是常驻（现在叫原位）
+for (const it of prefs.items) {
+    if (!['stow', 'snap', 'free'].includes(it.show)) it.show = it.on === false ? 'free' : 'stow';
+    if (it.sel === '#nep-float' && it.show === 'snap') it.show = 'free';
+    delete it.on;
+}
 
 const NEP_SEL = '#nep-float';
 const EDGE = 6;
@@ -174,7 +183,9 @@ box-shadow:0 10px 30px rgba(0,0,0,.28);font-size:13px;line-height:1.3;text-align
 background:var(--SmartThemeBorderColor,rgba(128,128,128,.25));font-size:15px}
 .kfc-ico img{width:100%;height:100%;object-fit:cover}
 .kfc-ico .kfc-letter{font-size:14px;font-weight:600}
-.kfc-cell[data-off] .kfc-ico{opacity:.45}
+.kfc-cell .kfc-tag{position:absolute;right:-3px;bottom:-3px;padding:0 3px;border-radius:5px;font-size:9px;line-height:13px;font-weight:600;
+background:var(--SmartThemeQuoteColor,#e18a24);color:#fff}
+.kfc-cell .kfc-ico-wrap{position:relative}
 .kfc-name{max-width:100%;font-size:11px;line-height:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kfc-empty{grid-column:1/-1;padding:6px 4px 8px;font-size:12px;opacity:.7}
 .kfc-foot{display:flex;justify-content:space-between;gap:6px;margin-top:6px;padding-top:6px;border-top:1px solid var(--SmartThemeBorderColor,rgba(128,128,128,.3))}
@@ -191,6 +202,11 @@ background:transparent;border:1px solid var(--SmartThemeBorderColor,rgba(128,128
 .kfc-row .kfc-mini{flex:none;display:grid!important;place-items:center;min-width:28px;height:28px;padding:0 6px!important;border-radius:6px;font-size:11px;
 border:1px solid var(--SmartThemeBorderColor,rgba(128,128,128,.35))!important}
 .kfc-row .kfc-mini[aria-pressed=true]{background:var(--SmartThemeBorderColor,rgba(128,128,128,.3))}
+.kfc-seg{display:flex;margin:0 2px 8px 34px;border:1px solid var(--SmartThemeBorderColor,rgba(128,128,128,.35));border-radius:7px;overflow:hidden}
+#kfc-panel .kfc-seg button{flex:1;height:26px;font-size:11px;border-radius:0}
+#kfc-panel .kfc-seg button+button{border-left:1px solid var(--SmartThemeBorderColor,rgba(128,128,128,.35))}
+#kfc-panel .kfc-seg button[aria-pressed=true]{background:var(--SmartThemeQuoteColor,#e18a24);color:#fff;font-weight:600}
+#kfc-panel .kfc-seg button:disabled{opacity:.35;cursor:default}
 .kfc-note{margin:6px 2px 0;font-size:11px;line-height:1.45;opacity:.65}
 .kfc-terms{display:grid;grid-template-columns:auto 1fr;gap:3px 8px;margin:8px 2px 0;font-size:11px;line-height:1.45;opacity:.7}
 .kfc-terms dt{font-weight:600}
@@ -261,8 +277,9 @@ function validSelector(sel) {
 }
 
 /**
- * 用一段样式规则隐去：原扩展把元素删掉重建也照样生效，不需要盯着页面变化。
- * 只隐去、不改布局（visibility + 裁切），原扩展读位置和尺寸不受影响。
+ * 用样式规则管理悬浮球：原扩展把元素删掉重建也照样生效，不需要盯着页面变化。
+ * 收纳：只隐去、不改布局（visibility + 裁切），原扩展读位置和尺寸不受影响。
+ * 吸附：用 !important 把位置钉在屏幕边上、往外推出一半；原扩展自己写的位置被盖住，但功能不受影响。
  */
 function applyStow() {
     let style = document.getElementById('kfc-stow');
@@ -271,10 +288,197 @@ function applyStow() {
         style.id = 'kfc-stow';
         document.head.appendChild(style);
     }
-    const rule = '{visibility:hidden!important;opacity:0!important;pointer-events:none!important;clip-path:inset(50%)!important}';
-    style.textContent = dockOn
-        ? prefs.items.filter(it => it.on && validSelector(it.sel)).map(it => `${it.sel}:not(.kfc-peek)${rule}`).join('\n')
-        : '';
+    if (!dockOn) {
+        style.textContent = '';
+        return;
+    }
+    const hide = '{visibility:hidden!important;opacity:0!important;pointer-events:none!important;clip-path:inset(50%)!important}';
+    const rules = [];
+    for (const it of prefs.items) {
+        if (!validSelector(it.sel)) continue;
+        if (it.show === 'stow') rules.push(`${it.sel}:not(.kfc-peek)${hide}`);
+        else if (it.show === 'snap') rules.push(snapRule(it));
+    }
+    style.textContent = rules.join('\n');
+}
+
+// ---------- 吸附 ----------
+
+const SNAP_PEEK = 0.5; // 藏起时露出的比例
+
+function snapTop(it, el = document.querySelector(it.sel)) {
+    const h = el ? el.getBoundingClientRect().height || 56 : 56;
+    const minY = topLine() + EDGE;
+    const maxY = Math.max(minY, window.innerHeight - h - EDGE);
+    const y = Math.round((Number(it.snap?.y) || 0) * window.innerHeight);
+    return Math.max(minY, Math.min(maxY, y));
+}
+
+function snapRule(it) {
+    const side = it.snap?.side === 'left' ? 'left' : 'right';
+    const other = side === 'left' ? 'right' : 'left';
+    const out = side === 'left' ? -SNAP_PEEK * 100 : SNAP_PEEK * 100;
+    const open = side === 'left' ? EDGE : -EDGE;
+    const base = `position:fixed!important;top:${snapTop(it)}px!important;bottom:auto!important;${side}:0!important;${other}:auto!important;`
+        + 'margin:0!important;translate:none!important;rotate:none!important;scale:none!important;'
+        + 'transition:transform .25s cubic-bezier(.2,.9,.3,1.1),opacity .25s ease!important';
+    return `${it.sel}{${base};transform:translateX(${out}%)!important;opacity:.6!important;touch-action:none!important}\n`
+        + `${it.sel}.kfc-snap-open{transform:translateX(${open}px)!important;opacity:1!important;touch-action:auto!important}`;
+}
+
+/** 点中的是不是一个吸附着的悬浮球；是就返回它和对应的设置。 */
+function snapHit(target) {
+    if (!dockOn || !target?.closest) return null;
+    for (const it of prefs.items) {
+        if (it.show !== 'snap' || !validSelector(it.sel)) continue;
+        const el = target.closest(it.sel);
+        if (el) return { it, el };
+    }
+    return null;
+}
+
+let snapOpenEl = null;
+let snapTimer = 0;
+let snapGesture = null; // 按在藏起的悬浮球上：{ id, x, y, it, el, dragged }
+let snapBlock = null; // 这次按压后续的抬起、点击也要拦下：{ el, until }
+
+function openSnap(el) {
+    if (snapOpenEl && snapOpenEl !== el) closeSnap();
+    snapOpenEl = el;
+    el.classList.add('kfc-snap-open');
+    armSnapTimer();
+}
+
+function closeSnap() {
+    clearTimeout(snapTimer);
+    snapTimer = 0;
+    snapOpenEl?.classList.remove('kfc-snap-open');
+    snapOpenEl = null;
+}
+
+/** 滑出来后 4 秒没碰它就自己缩回去。 */
+function armSnapTimer() {
+    clearTimeout(snapTimer);
+    snapTimer = setTimeout(closeSnap, 4000);
+}
+
+const SNAP_TYPES = ['pointerdown', 'pointerup', 'pointercancel', 'mousedown', 'mouseup', 'click', 'dblclick', 'touchstart', 'touchend', 'contextmenu'];
+
+/**
+ * 在 window 捕获阶段（最先一层）看每次按压：
+ * - 按在藏起的悬浮球上：原扩展收不到，轻点就滑出来，拖动就换位置；
+ * - 按在滑出来的悬浮球上：照常交给原扩展，并重新计时；
+ * - 按在别处：滑出来的那个缩回去。
+ */
+function onSnapPress(e) {
+    const now = window.performance.now();
+    // 正按着藏起的球：抬手交给 onSnapEnd，其余事件原扩展都收不到
+    if (snapGesture) {
+        if ((e.type === 'pointerup' || e.type === 'pointercancel') && e.pointerId === snapGesture.id) return onSnapEnd(e);
+        if (snapGesture.el.contains(e.target)) {
+            e.stopImmediatePropagation();
+            if (e.cancelable && e.type !== 'touchstart' && e.type !== 'pointerdown') e.preventDefault();
+        }
+        return;
+    }
+    // 新的一次按下不算上一次的补发事件
+    if (e.type === 'pointerdown') snapBlock = null;
+    if (snapBlock && now < snapBlock.until && snapBlock.el.contains(e.target)) {
+        e.stopImmediatePropagation();
+        if (e.cancelable && e.type !== 'touchstart' && e.type !== 'pointerdown') e.preventDefault();
+        if (e.type === 'click') snapBlock = null;
+        return;
+    }
+    if (e.type !== 'pointerdown') return;
+    const hit = snapHit(e.target);
+    if (snapOpenEl && (!hit || hit.el !== snapOpenEl) && !e.target.closest?.('#kfc-handle,#kfc-panel')) closeSnap();
+    if (!hit) return;
+    if (hit.el.classList.contains('kfc-snap-open')) {
+        armSnapTimer();
+        return;
+    }
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.stopImmediatePropagation();
+    snapGesture = { id: e.pointerId, x: e.clientX, y: e.clientY, ...hit, dragged: false };
+    window.addEventListener('pointermove', onSnapMove, { capture: true, passive: false });
+}
+
+function onSnapMove(e) {
+    const g = snapGesture;
+    if (!g || e.pointerId !== g.id) return;
+    e.stopImmediatePropagation();
+    if (!g.dragged) {
+        if (Math.hypot(e.clientX - g.x, e.clientY - g.y) < 8) return;
+        g.dragged = true;
+        const r = g.el.getBoundingClientRect();
+        g.w = r.width;
+        g.h = r.height;
+        g.dx = g.x - (r.left + r.width / 2);
+        g.dy = g.y - r.top;
+        // 拖动时临时写行内样式；原扩展自己写的行内位置先记下，松手后原样放回
+        g.saved = DRAG_PROPS.map(k => [k, g.el.style.getPropertyValue(k), g.el.style.getPropertyPriority(k)]);
+    }
+    if (e.cancelable) e.preventDefault();
+    const x = Math.max(0, Math.min(window.innerWidth - g.w, e.clientX - g.dx - g.w / 2));
+    const y = Math.max(topLine() + EDGE, Math.min(window.innerHeight - g.h - EDGE, e.clientY - g.dy));
+    const st = g.el.style;
+    for (const [k, v] of [['left', `${x}px`], ['right', 'auto'], ['top', `${y}px`], ['transform', 'none'], ['transition', 'none'], ['opacity', '1']]) {
+        st.setProperty(k, v, 'important');
+    }
+    g.last = { x, y };
+}
+
+const DRAG_PROPS = ['left', 'right', 'top', 'transform', 'transition', 'opacity'];
+
+function restoreInline(g) {
+    if (!g.saved) return;
+    for (const [k, v, p] of g.saved) {
+        if (v) g.el.style.setProperty(k, v, p);
+        else g.el.style.removeProperty(k);
+    }
+    g.saved = null;
+}
+
+function onSnapEnd(e) {
+    const g = snapGesture;
+    if (!g || e.pointerId !== g.id) return;
+    e.stopImmediatePropagation();
+    snapGesture = null;
+    window.removeEventListener('pointermove', onSnapMove, { capture: true, passive: false });
+    // 抬手后浏览器还会补发 mouseup / click，一起拦下，不让原扩展当成一次点击
+    snapBlock = { el: g.el, until: window.performance.now() + 600 };
+    if (!g.dragged) {
+        if (e.type === 'pointerup') openSnap(g.el);
+        return;
+    }
+    restoreInline(g);
+    if (g.last) {
+        g.it.snap = { side: g.last.x + g.w / 2 < window.innerWidth / 2 ? 'left' : 'right', y: g.last.y / window.innerHeight };
+        save();
+    }
+    applyStow();
+}
+
+/** 刚改成吸附时，按它现在的位置决定贴哪一边、多高。 */
+function initSnap(it) {
+    const el = document.querySelector(it.sel);
+    const r = el?.getBoundingClientRect();
+    it.snap = r && r.width
+        ? { side: r.left + r.width / 2 < window.innerWidth / 2 ? 'left' : 'right', y: r.top / window.innerHeight }
+        : { side: 'right', y: 0.6 };
+}
+
+function bindSnap(on) {
+    for (const t of SNAP_TYPES) {
+        if (on) window.addEventListener(t, onSnapPress, { capture: true, passive: false });
+        else window.removeEventListener(t, onSnapPress, { capture: true, passive: false });
+    }
+    if (on) return;
+    closeSnap();
+    if (snapGesture) restoreInline(snapGesture);
+    snapGesture = null;
+    snapBlock = null;
+    window.removeEventListener('pointermove', onSnapMove, { capture: true, passive: false });
 }
 
 // ---------- 识别悬浮元素 ----------
@@ -492,6 +696,11 @@ function useItem(item) {
             window.toastr?.info(`「${item.name}」当前不在页面上，所属扩展可能未启用或未加载`);
             return;
         }
+        if (item.show === 'snap') {
+            if (item.mode === 'peek') openSnap(el);
+            else tapElement(el, item);
+            return;
+        }
         if (item.mode === 'peek') peek(el);
         else tapElement(el, item);
     }, 40);
@@ -524,7 +733,7 @@ function createHandle() {
     handle = document.createElement('button');
     handle.type = 'button';
     handle.id = 'kfc-handle';
-    handle.setAttribute('aria-label', '收纳（按住可拖动）');
+    handle.setAttribute('aria-label', '小哆啦（按住可拖动）');
     handle.setAttribute('aria-haspopup', 'dialog');
     handle.innerHTML = '<i class="fa-solid fa-ellipsis-vertical"></i>';
     document.body.appendChild(handle);
@@ -542,6 +751,7 @@ function onResize() {
         resetTopLine();
         placeHandle();
         if (panel && !panel.hidden) placePanel();
+        if (prefs.items.some(it => it.show === 'snap')) applyStow();
     });
 }
 
@@ -628,7 +838,7 @@ function openDockPanel(view = 'grid') {
         panel = document.createElement('div');
         panel.id = 'kfc-panel';
         panel.setAttribute('role', 'dialog');
-        panel.setAttribute('aria-label', '收纳');
+        panel.setAttribute('aria-label', '小哆啦');
         document.body.appendChild(panel);
         onTap(panel, onPanelTap);
         panel.addEventListener('change', onPanelChange);
@@ -663,16 +873,19 @@ function placePanel() {
     panel.style.transform = `translate3d(${Math.max(EDGE, x)}px,${Math.round(y)}px,0)`;
 }
 
+const SHOW_LABEL = { stow: '收纳', snap: '吸附', free: '原位' };
+
 function cellHtml(item, i) {
-    return `<button type="button" class="kfc-cell" data-use="${i}" ${item.on ? '' : 'data-off'} title="${esc(item.name)}">
-        <span class="kfc-ico">${iconHtml(item)}</span><span class="kfc-name">${esc(item.name)}</span></button>`;
+    const tag = item.show === 'stow' ? '' : `<span class="kfc-tag">${item.show === 'snap' ? '吸' : '原'}</span>`;
+    return `<button type="button" class="kfc-cell" data-use="${i}" title="${esc(item.name)}（${SHOW_LABEL[item.show]}）">
+        <span class="kfc-ico-wrap"><span class="kfc-ico">${iconHtml(item)}</span>${tag}</span><span class="kfc-name">${esc(item.name)}</span></button>`;
 }
 
 function renderPanel() {
     if (panelView === 'manage') return renderManage();
     const cells = prefs.items.map(cellHtml).join('');
     panel.innerHTML = `
-        <div class="kfc-grid">${cells || '<div class="kfc-empty">尚无收纳。点「拾取」后点按屏幕上的悬浮球，或在「管理」中选取。</div>'}</div>
+        <div class="kfc-grid">${cells || '<div class="kfc-empty">小哆啦还是空的。点「拾取」后点按屏幕上的悬浮球，或在「管理」中选取。</div>'}</div>
         <div class="kfc-foot">
             <button type="button" data-act="pick"><i class="fa-solid fa-crosshairs"></i>拾取</button>
             <button type="button" data-act="manage"><i class="fa-solid fa-sliders"></i>管理</button>
@@ -680,14 +893,16 @@ function renderPanel() {
 }
 
 function renderManage() {
+    const seg = (it, i) => ['stow', 'snap', 'free'].map(v => `<button type="button" data-show="${v}" data-i="${i}" aria-pressed="${it.show === v}"`
+        + `${v === 'snap' && it.sel === NEP_SEL ? ' disabled title="播放胶囊会自己变形展开，不能吸附"' : ''}>${SHOW_LABEL[v]}</button>`).join('');
     const rows = prefs.items.map((it, i) => `
         <div class="kfc-row">
             <span class="kfc-ico">${iconHtml(it)}</span>
             <input type="text" data-name="${i}" value="${esc(it.name)}" aria-label="名称">
             ${it.sel === NEP_SEL ? '' : `<button type="button" class="kfc-mini" data-mode="${i}" title="直达：点图标即触发；唤出：原元素原位浮现">${it.mode === 'peek' ? '唤出' : '直达'}</button>`}
-            <button type="button" class="kfc-mini" data-on="${i}" aria-pressed="${it.on}" title="隐匿：平时不在屏幕上；常驻：平时照常显示">${it.on ? '隐匿' : '常驻'}</button>
             <button type="button" class="kfc-mini" data-del="${i}" aria-label="移除" title="移除"><i class="fa-solid fa-xmark"></i></button>
-        </div>`).join('');
+        </div>
+        <div class="kfc-seg" role="group" aria-label="${esc(it.name)}的显示方式">${seg(it, i)}</div>`).join('');
     const found = scanCandidates();
     candidates = found;
     const foundRows = found.map((c, i) => `
@@ -696,17 +911,18 @@ function renderManage() {
             <button type="button" class="kfc-mini" data-add="${i}">收纳</button>
         </div>`).join('');
     panel.innerHTML = `
-        <div class="kfc-head"><button type="button" class="kfc-btn" data-act="back" aria-label="返回"><i class="fa-solid fa-chevron-left"></i></button><b>收纳管理</b></div>
+        <div class="kfc-head"><button type="button" class="kfc-btn" data-act="back" aria-label="返回"><i class="fa-solid fa-chevron-left"></i></button><b>小哆啦 · 管理</b></div>
         <div class="kfc-sec">已收纳</div>
-        ${rows || '<div class="kfc-note">尚无收纳。</div>'}
+        ${rows || '<div class="kfc-note">还没有收纳悬浮球。</div>'}
         <div class="kfc-sec">可收纳</div>
         ${foundRows || '<div class="kfc-note">未发现。可点「拾取」直接点按屏幕上的元素。</div>'}
         <div class="kfc-foot"><button type="button" data-act="pick"><i class="fa-solid fa-crosshairs"></i>拾取</button></div>
         <dl class="kfc-terms">
             <dt>直达</dt><dd>点图标即触发原元素</dd>
             <dt>唤出</dt><dd>点图标后原元素原位浮现，点别处自动隐去；用于直达无响应的悬浮球</dd>
-            <dt>隐匿</dt><dd>平时不在屏幕上显示</dd>
-            <dt>常驻</dt><dd>平时照常显示，收纳中同样可调用</dd>
+            <dt>收纳</dt><dd>平时不在屏幕上，从小哆啦里点</dd>
+            <dt>吸附</dt><dd>贴在屏幕边上藏起一半，轻点滑出来再用，按住可拖到另一边，几秒不碰自己缩回</dd>
+            <dt>原位</dt><dd>照常显示在原来的地方，小哆啦里同样可以点</dd>
         </dl>`;
 }
 
@@ -725,12 +941,16 @@ function onPanelTap(e) {
         if (c) addItem({ sel: c.sel, name: c.name, icon: c.icon, path: [] });
         return openDockPanel('manage');
     }
-    const i = Number(d.mode ?? d.on ?? d.del);
+    const i = Number(d.mode ?? d.i ?? d.del);
     const item = prefs.items[i];
     if (!item) return;
+    if (snapOpenEl && snapOpenEl === document.querySelector(item.sel)) closeSnap();
     if (d.mode != null) item.mode = item.mode === 'peek' ? 'click' : 'peek';
-    else if (d.on != null) item.on = !item.on;
-    else prefs.items.splice(i, 1);
+    else if (d.show != null) {
+        if (item.show === d.show || btn.disabled) return;
+        if (d.show === 'snap') initSnap(item);
+        item.show = d.show;
+    } else prefs.items.splice(i, 1);
     save();
     applyStow();
     openDockPanel('manage');
@@ -747,7 +967,7 @@ function onPanelChange(e) {
 
 function addItem(item) {
     if (prefs.items.some(it => it.sel === item.sel)) return;
-    prefs.items.push({ mode: 'click', on: true, ...item });
+    prefs.items.push({ mode: 'click', show: 'stow', ...item });
     save();
     applyStow();
 }
@@ -1047,6 +1267,7 @@ function destroy() {
     stopPick?.();
     closePanel();
     unpeek();
+    bindSnap(false);
     clearTimeout(menuTimer);
     menuTimer = 0;
     if (resizeFrame) cancelAnimationFrame(resizeFrame);
@@ -1079,7 +1300,10 @@ window.__kfcDock = { token: TOKEN, destroy };
 injectStyle();
 document.addEventListener('click', swallowGhostClick, true);
 applyStow();
-if (dockOn) createHandle();
+if (dockOn) {
+    createHandle();
+    bindSnap(true);
+}
 if (menuOn) waitForMenu();
 
 })(W, W.document);
