@@ -26,5 +26,14 @@ module.exports = {
   like: async (q) => { rec('like')(q); return { body: { code: 200 } }; },
   // 与真实接口包一致：成功和 502（重复）时把整个请求结果再包一层 { status, body, cookie }；512 以外的失败直接返回 body
   playlist_tracks: async (q) => { rec('playlist_tracks')(q); if (q.pid === '404') return { status: 200, body: { code: 404, message: '歌单不存在' } }; return { status: 200, body: { status: 200, body: q.tracks === '11' && q.op === 'add' ? { code: 502, message: '歌单内歌曲重复' } : { code: 200, count: 1 }, cookie: [] } }; },
+  // 歌词：11 有原文和翻译（3 秒的测试音频里每 0.5 秒一句），12 是纯音乐，其余没有收录
+  lyric: async (q) => { rec('lyric')(q);
+    if (String(q.id) === '12') return { body: { code: 200, nolyric: true } };
+    if (String(q.id) !== '11') return { body: { code: 200, uncollected: true } };
+    const words = ['池水不曾替任何人分辨尊卑', '回廊下的汉白玉栏杆倒映着秋月', '你说风会把名字吹散', '我却在每一片落叶上', '写下同一个你', '秋月你', '照见我', '一夜白头'];
+    const ts = (t) => `[00:${String(Math.floor(t)).padStart(2, '0')}.${String(Math.round((t % 1) * 100)).padStart(2, '0')}]`;
+    return { body: { code: 200,
+      lrc: { lyric: '{"t":0,"c":[{"tx":"作词: "},{"tx":"测试"}]}\n' + words.map((w, i) => ts(0.4 + i * 0.5) + w).join('\n') },
+      tlyric: { lyric: words.slice(0, 2).map((w, i) => ts(0.4 + i * 0.5) + ['The pool never ranks anyone', 'The marble rail beneath the corridor'][i]).join('\n') } } }; },
   song_url: async (q) => { rec('song_url')(q); throw { status: 460, body: { code: 460, msg: 'Cheating' } }; },
 };

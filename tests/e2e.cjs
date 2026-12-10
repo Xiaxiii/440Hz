@@ -183,6 +183,36 @@ const check = (cond, msg) => { console.log(`${cond ? 'PASS' : 'FAIL'} ${msg}`); 
   await sleep(700);
   check(await page.$eval('#nep-panel .nep-np', np => np.classList.contains('nep-playing') && getComputedStyle(np.querySelector('.nep-np-art')).transform === 'none'), '播放时封面恢复原大小');
   await page.screenshot({ path: OUT + '/4b-now.png' });
+  // 歌词：测试音频只有 3 秒，先暂停再看；替身给 A（11）每 0.5 秒一句、前两句带翻译
+  await page.click('#nep-panel .nep-controls [data-act=toggle]');
+  await page.waitForFunction(() => document.querySelectorAll('#nep-panel .nep-ly').length > 0, null, { timeout: 5000 }).catch(() => {});
+  const ly0 = await page.evaluate(() => { const np = document.querySelector('#nep-panel .nep-np');
+    return { title: np.querySelector('.nep-np-title').textContent, lines: np.querySelectorAll('.nep-ly').length, tr: np.querySelectorAll('.nep-ly small').length,
+      on: np.querySelector('.nep-ly.nep-on')?.firstChild?.textContent || '', line: np.querySelector('.nep-np-line').textContent, face: np.dataset.face,
+      trBtn: !np.querySelector('.nep-ly-tr').hidden }; });
+  check(ly0.title === 'A' && ly0.lines === 9 && ly0.tr === 2 && ly0.on && ly0.line === ly0.on && ly0.face === 'cover' && ly0.trBtn,
+    `「正在播放」取到歌词，按时间亮起当前这句，封面下显示同一句: ${JSON.stringify(ly0)}`);
+  await page.click('#nep-panel .nep-np-art');
+  await sleep(600);
+  const ly1 = await page.evaluate(() => { const np = document.querySelector('#nep-panel .nep-np'); const box = np.querySelector('.nep-lyric');
+    const on = np.querySelector('.nep-ly.nep-on'); const sr = box.getBoundingClientRect(); const r = on?.getBoundingClientRect();
+    return { face: np.dataset.face, shown: getComputedStyle(box).visibility === 'visible' && getComputedStyle(box).opacity === '1',
+      centered: !!r && Math.abs(r.top + r.height / 2 - (sr.top + sr.height / 2)) < 40, saved: localStorage.getItem('nep:v1:np-face'),
+      fits: document.querySelector('#nep-panel .nep-body').scrollHeight <= document.querySelector('#nep-panel .nep-body').clientHeight + 1 }; });
+  check(ly1.face === 'lyric' && ly1.shown && ly1.centered && ly1.saved === '"lyric"' && ly1.fits, `点封面切到歌词页，当前这句在中间，记住选择: ${JSON.stringify(ly1)}`);
+  await page.screenshot({ path: OUT + '/4c-lyric.png' });
+  await page.click('#nep-panel .nep-ly-tr');
+  check(await page.$eval('#nep-panel .nep-lyric', el => el.classList.contains('nep-no-tr') && getComputedStyle(el.querySelector('.nep-ly small')).display === 'none'), '「译」键隐藏翻译');
+  await page.click('#nep-panel .nep-ly-tr');
+  await page.click('#nep-panel .nep-lyric', { position: { x: 40, y: 30 } });
+  await sleep(500);
+  check(await page.$eval('#nep-panel .nep-np', np => np.dataset.face === 'cover'), '点歌词回到封面');
+  const lyApi = await page.evaluate(async () => { const call = async (id) => (await (await fetch('/api/plugins/netease-player/lyric', { method: 'POST', headers: SillyTavern.getContext().getRequestHeaders(), body: JSON.stringify({ id }) })).json());
+    return { a: await call(11), pure: await call(12), none: await call(13) }; });
+  check(lyApi.a.ok && lyApi.a.synced && lyApi.a.lines[0].x === '作词: 测试' && lyApi.a.lines[1].tr === 'The pool never ranks anyone' && lyApi.pure.pure && lyApi.none.none,
+    `服务端歌词接口：合并翻译、纯音乐、未收录: ${JSON.stringify({ first: lyApi.a.lines?.slice(0, 2), pure: lyApi.pure, none: lyApi.none })}`);
+  await page.click('#nep-panel .nep-controls [data-act=toggle]');
+  await page.waitForFunction(() => !document.getElementById('nep-audio').paused);
   // 静音键在「正在播放」的顶栏
   check(await page.$eval('#nep-panel .nep-top .nep-silent', el => !el.hidden) && await page.$eval('#nep-panel .nep-top [data-nav=search]', el => el.hidden), '「正在播放」顶栏只留返回、静音键和收起');
   // 换歌：列表键进播放队列，点一首就换
@@ -227,7 +257,14 @@ const check = (cond, msg) => { console.log(`${cond ? 'PASS' : 'FAIL'} ${msg}`); 
   // ---------- 悬浮胶囊：拖动、点击打开面板 ----------
   const panelOpen = () => page.evaluate(() => !!document.querySelector('#nep-panel:not([hidden])'));
   const rectOf = () => page.$eval('#nep-float', el => { const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; });
-  const r0 = await rectOf();
+  // 刚点了继续播放，胶囊上的副标题从「轻点 ▶ 继续播放」换成歌手，宽度变了会重新居中：等它停稳再量起点
+  let r0 = await rectOf();
+  for (let k = 0; k < 20; k++) {
+    await sleep(100);
+    const r = await rectOf();
+    if (Math.abs(r.x - r0.x) < 0.5 && Math.abs(r.w - r0.w) < 0.5) break;
+    r0 = r;
+  }
   await page.mouse.move(r0.x + 20, r0.y + r0.h / 2);
   await page.mouse.down();
   for (let k = 1; k <= 10; k++) await page.mouse.move(r0.x + 20 - 6 * k, r0.y + r0.h / 2 + 25 * k);

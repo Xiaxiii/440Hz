@@ -3,7 +3,7 @@
 import {
     api, store, settings, saveSettings, getLog, clearLog, getLoads, clearLoads, gen, miniBar, resetFloatPosition, likes,
     setEntry, setGlass, setGlassFx, ENTRY_OPTIONS, GLASS_OPTIONS, GLASSFX_OPTIONS,
-    unlock, isUnlocked, SERVER_MIN, versionLess, applyBusy,
+    unlock, isUnlocked, SERVER_MIN, versionLess, applyBusy, getAudio,
 } from './index.js';
 import * as engine from './engine.js';
 
@@ -165,52 +165,113 @@ background:var(--nep-raise);cursor:pointer;overflow:hidden;touch-action:pan-y;us
 .nep-gen{color:var(--nep-busy)!important}
 .nep-done{color:var(--nep-ok)!important}
 
-/* 正在播放：整块面板换成封面色的深色底，白字；中间是封面，可左右滑动切歌 */
-.nep-np-bg{position:absolute;inset:0;z-index:0;border-radius:inherit;overflow:hidden;background:#2a2a2d;pointer-events:none}
-.nep-np-bg img{position:absolute;top:-12%;left:-12%;width:124%;height:124%;object-fit:cover}
-.nep-np-bg::after{content:"";position:absolute;inset:0;background:rgba(20,20,22,.6)}
-#nep-panel[data-view=now]>:is(.nep-top,.nep-body){--nep-ink:#fff;--nep-ink-2:rgba(255,255,255,.64);--nep-raise:rgba(255,255,255,.12);
---nep-raise-2:rgba(255,255,255,.18);--nep-raise-3:rgba(255,255,255,.28);--nep-accent:#ff5c52;--nep-busy:#ff9f0a;--nep-ok:#30d158;color:var(--nep-ink)}
+/* 正在播放：封面放大、重度模糊铺满做底，随播放缓慢漂移（暂停时停住）；白字。
+   中间一块在封面和歌词之间切换：点封面看歌词，点歌词回封面 */
+.nep-np-bg{position:absolute;inset:0;z-index:0;border-radius:inherit;overflow:hidden;background:#1b1b20;pointer-events:none}
+/* 不用 filter: blur：直接把 32px 的小图拉大，浏览器插值出来就是柔和的色块。
+   这样图层只有一张小图，不另开大块显存（iOS 内存紧，滤镜图层会让页面更容易被系统回收） */
+.nep-np-bg img{position:absolute;inset:-30%;width:160%;height:160%;object-fit:cover;
+opacity:0;transition:opacity 1.1s ease;animation:nep-drift 26s ease-in-out infinite alternate;animation-play-state:paused;will-change:transform}
+/* 两张图交替：新封面加载好后淡入，旧的淡出，换歌时底色不闪黑 */
+.nep-np-bg img.nep-show{opacity:1}
+#nep-panel.nep-np-live .nep-np-bg img{animation-play-state:running}
+#nep-panel.nep-busy .nep-np-bg img{animation:none}
+@keyframes nep-drift{from{transform:scale(1) rotate(0)}to{transform:scale(1.14) rotate(8deg) translate3d(3%,-2%,0)}}
+/* 上浅下深：顶栏和封面透出颜色，下面的按键落在更沉的底上 */
+.nep-np-bg::after{content:"";position:absolute;inset:0;
+background:linear-gradient(180deg,rgba(12,12,16,.28),rgba(12,12,16,.42) 45%,rgba(12,12,16,.7))}
+#nep-panel[data-view=now]>:is(.nep-top,.nep-body){--nep-ink:#fff;--nep-ink-2:rgba(255,255,255,.62);--nep-raise:rgba(255,255,255,.1);
+--nep-raise-2:rgba(255,255,255,.16);--nep-raise-3:rgba(255,255,255,.24);--nep-accent:#ff5c52;--nep-busy:#ff9f0a;--nep-ok:#30d158;color:var(--nep-ink)}
 #nep-panel[data-view=now] .nep-top h1{text-align:center;font-size:14px;font-weight:500;color:var(--nep-ink-2)}
+#nep-panel[data-view=now] .nep-body{padding-bottom:10px}
 #nep-panel .nep-top .nep-silent.nep-on{color:var(--nep-accent)}
-.nep-np{display:flex;flex-direction:column;min-height:100%;padding:0 4px}
-.nep-np-stage{flex:1 1 auto;display:grid;place-items:center;padding:8px 0 14px;touch-action:pan-y;user-select:none;-webkit-user-select:none;cursor:grab}
-.nep-np-art{display:grid;place-items:center;width:min(280px,70vw,34dvh);aspect-ratio:1;border-radius:22px;overflow:hidden;background:var(--nep-raise);
-color:var(--nep-ink-2);font-size:52px;box-shadow:0 18px 40px rgba(0,0,0,.35);transform:scale(.88);transition:transform .45s var(--nep-spring)}
+.nep-np{display:flex;flex-direction:column;min-height:100%;padding:0 6px}
+.nep-np-stage{position:relative;flex:1 1 auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;
+min-height:0;padding:6px 0 12px;touch-action:pan-y;user-select:none;-webkit-user-select:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.nep-np-stage:focus-visible{outline:2px solid rgba(255,255,255,.6);outline-offset:-2px;border-radius:20px}
+.nep-np-face{display:flex;flex-direction:column;align-items:center;gap:18px;width:100%;
+transition:opacity .38s ease,transform .5s var(--nep-ease-out),visibility 0s}
+.nep-np-art{position:relative;display:grid;place-items:center;width:min(288px,70vw,33dvh);aspect-ratio:1;border-radius:18px;overflow:hidden;
+background:var(--nep-raise);color:var(--nep-ink-2);font-size:52px;
+box-shadow:0 26px 50px -14px rgba(0,0,0,.6),0 3px 10px rgba(0,0,0,.22);transform:scale(.86);transition:transform .6s var(--nep-spring)}
+/* 封面边缘一圈很淡的亮线，深色封面不会和底色糊在一起 */
+.nep-np-art::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px rgba(255,255,255,.09);pointer-events:none}
 .nep-np.nep-playing .nep-np-art{transform:none}
 .nep-np-art>*{grid-area:1/1}
 #nep-panel .nep-np-cover{display:block;width:100%;height:100%;object-fit:cover}
 #nep-panel .nep-np-cover:not([src]){display:none}
-.nep-np-info{display:flex;align-items:center;gap:2px;margin-top:8px}
-.nep-np-text{flex:1;min-width:0}
-.nep-np-title{font-size:21px;font-weight:700;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.nep-np-sub{margin-top:2px;font-size:15px;color:var(--nep-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#nep-panel .nep-np-info .nep-icon{font-size:20px;color:var(--nep-ink-2)}
+/* 封面下的一句歌词：换句时淡出再淡入 */
+.nep-np-line{width:100%;min-height:21px;padding:0 12px;text-align:center;font-size:14.5px;line-height:21px;color:rgba(255,255,255,.78);
+overflow:hidden;text-overflow:ellipsis;white-space:nowrap;transition:opacity .28s ease,transform .4s var(--nep-ease-out)}
+.nep-np-line.nep-swap{opacity:0;transform:translateY(5px);transition:none}
+
+/* 歌词页：盖住整块中间区域，上下边缘渐隐 */
+.nep-lyric{position:absolute;inset:0;opacity:0;visibility:hidden;transform:translateY(10px);
+transition:opacity .38s ease,transform .5s var(--nep-ease-out),visibility 0s .38s;
+-webkit-mask-image:linear-gradient(transparent,#000 16%,#000 80%,transparent);mask-image:linear-gradient(transparent,#000 16%,#000 80%,transparent)}
+.nep-np[data-face=lyric] .nep-lyric{opacity:1;visibility:visible;transform:none;transition:opacity .45s ease .06s,transform .6s var(--nep-ease-out) .06s,visibility 0s}
+.nep-np[data-face=lyric] .nep-np-face{opacity:0;visibility:hidden;transform:scale(.94);transition:opacity .25s ease,transform .5s var(--nep-ease-out),visibility 0s .25s}
+.nep-lyric-scroll{position:relative;height:100%;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;scrollbar-width:none;padding:0 14px}
+.nep-lyric-scroll::-webkit-scrollbar{display:none}
+.nep-lyric-scroll::before,.nep-lyric-scroll::after{content:"";display:block;height:44%}
+.nep-ly{padding:10px 0;text-align:center;font-size:18px;font-weight:600;line-height:1.5;color:#fff;text-wrap:balance;
+opacity:.3;transform:scale(.93);transition:opacity .55s ease,transform .7s var(--nep-ease-out)}
+.nep-ly small{display:block;margin-top:2px;font-size:13.5px;font-weight:500;line-height:1.45}
+.nep-ly.nep-near{opacity:.48}
+.nep-ly.nep-on{opacity:1;transform:none}
+/* 拖动时对准定位线的那句 */
+.nep-ly.nep-aim:not(.nep-on){opacity:.8}
+.nep-lyric.nep-plain .nep-ly{opacity:.82;transform:none}
+.nep-lyric.nep-no-tr .nep-ly small{display:none}
+.nep-ly-msg{position:absolute;inset:0;display:grid;place-items:center;padding:0 24px;text-align:center;font-size:15px;color:rgba(255,255,255,.62)}
+/* 拖动歌词时中间出现一条定位线：左边是这句的时间，右边点一下从这句开始放 */
+.nep-ly-guide{position:absolute;left:4px;right:0;top:50%;display:flex;align-items:center;gap:10px;height:0;opacity:0;pointer-events:none;transition:opacity .2s ease}
+.nep-lyric.nep-scrub .nep-ly-guide{opacity:1}
+.nep-ly-guide span{font-size:11.5px;font-weight:600;color:rgba(255,255,255,.7);font-variant-numeric:tabular-nums}
+.nep-ly-guide::before{content:"";order:1;flex:1;height:1px;background:linear-gradient(90deg,rgba(255,255,255,.35),rgba(255,255,255,.12))}
+#nep-panel .nep-ly-guide button{order:2;width:36px;height:36px;font-size:12px;color:#fff}
+.nep-lyric.nep-scrub .nep-ly-guide button{pointer-events:auto}
+#nep-panel .nep-ly-tr{position:absolute;right:4px;bottom:0;display:grid;place-items:center;width:40px;height:40px;border-radius:12px;
+font-size:12px;font-weight:600;color:rgba(255,255,255,.45)}
+.nep-ly-tr span{display:grid;place-items:center;width:24px;height:24px;border-radius:7px;box-shadow:inset 0 0 0 1.25px currentColor}
+#nep-panel .nep-ly-tr.nep-on{color:#fff}
+
+.nep-np-info{display:flex;align-items:center;gap:2px;margin-top:4px}
+.nep-np-text{flex:1;min-width:0;padding-left:2px}
+.nep-np-title{font-size:21px;font-weight:700;line-height:1.3;letter-spacing:-.01em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nep-np-sub{margin-top:3px;font-size:14.5px;color:var(--nep-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#nep-panel .nep-np-info .nep-icon{width:44px;height:44px;font-size:21px;color:rgba(255,255,255,.8)}
 #nep-panel .nep-np-info .nep-like.nep-on{color:var(--nep-accent)}
-.nep-progress{margin-top:12px}
-/* 进度条：可点区域 24px 高，画出来的轨道 5px */
+#nep-panel .nep-np-info .nep-like.nep-pop i{animation:nep-pop .45s var(--nep-spring)}
+@keyframes nep-pop{40%{transform:scale(1.28)}}
+.nep-progress{margin-top:14px}
+/* 进度条：可点区域 24px 高，画出来的轨道 3px，按住时圆点放大 */
 /* 选择器都带上 #nep-panel：酒馆给 input[type=range] 及其滑块写了全局样式，优先级低了会被盖掉 */
 #nep-panel .nep-seek{display:block;width:100%;height:24px;margin:0;padding:0;-webkit-appearance:none;appearance:none;background:transparent;cursor:pointer;
 border:0;border-radius:0;outline-offset:0}
 /* taste-skill-ignore: 单色进度填充，不是渐变 */
-#nep-panel .nep-seek::-webkit-slider-runnable-track{height:5px;border:0;border-radius:3px;box-shadow:none;
-background:linear-gradient(var(--nep-ink),var(--nep-ink)) 0/var(--nep-fill,0%) 100% no-repeat,var(--nep-raise-3)}
+#nep-panel .nep-seek::-webkit-slider-runnable-track{height:3px;border:0;border-radius:2px;box-shadow:none;
+background:linear-gradient(rgba(255,255,255,.92),rgba(255,255,255,.92)) 0/var(--nep-fill,0%) 100% no-repeat,rgba(255,255,255,.2)}
 /* taste-skill-ignore: 同上 */
-#nep-panel .nep-seek::-moz-range-track{height:5px;border:0;border-radius:3px;box-shadow:none;
-background:linear-gradient(var(--nep-ink),var(--nep-ink)) 0/var(--nep-fill,0%) 100% no-repeat,var(--nep-raise-3)}
-#nep-panel .nep-seek::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:15px;height:15px;margin-top:-5px;border-radius:50%;
-background:var(--nep-ink);border:0;box-shadow:0 1px 4px rgba(0,0,0,.25);cursor:pointer}
-#nep-panel .nep-seek::-moz-range-thumb{width:15px;height:15px;border-radius:50%;background:var(--nep-ink);border:0;box-shadow:0 1px 4px rgba(0,0,0,.25)}
-.nep-times{display:flex;justify-content:space-between;font-size:12px;font-weight:600;color:var(--nep-ink-2);font-variant-numeric:tabular-nums}
-.nep-controls{display:flex;justify-content:space-between;align-items:center;margin-top:6px}
-#nep-panel .nep-controls .nep-icon{width:52px;height:52px;font-size:24px}
-#nep-panel .nep-controls .nep-side{width:44px;height:44px;font-size:17px;color:var(--nep-ink-2)}
-#nep-panel .nep-controls .nep-np-toggle{width:68px;height:68px;background:var(--nep-raise-2);font-size:26px}
+#nep-panel .nep-seek::-moz-range-track{height:3px;border:0;border-radius:2px;box-shadow:none;
+background:linear-gradient(rgba(255,255,255,.92),rgba(255,255,255,.92)) 0/var(--nep-fill,0%) 100% no-repeat,rgba(255,255,255,.2)}
+#nep-panel .nep-seek::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:11px;height:11px;margin-top:-4px;border-radius:50%;
+background:#fff;border:0;box-shadow:0 1px 5px rgba(0,0,0,.3);cursor:pointer;transition:transform .2s var(--nep-ease-out)}
+#nep-panel .nep-seek:active::-webkit-slider-thumb{transform:scale(1.5)}
+#nep-panel .nep-seek::-moz-range-thumb{width:11px;height:11px;border-radius:50%;background:#fff;border:0;box-shadow:0 1px 5px rgba(0,0,0,.3)}
+.nep-times{display:flex;justify-content:space-between;margin-top:1px;font-size:11.5px;font-weight:500;color:rgba(255,255,255,.55);font-variant-numeric:tabular-nums}
+.nep-controls{display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding:0 2px}
+#nep-panel .nep-controls .nep-icon{width:52px;height:52px;font-size:22px}
+#nep-panel .nep-controls .nep-side{width:44px;height:44px;font-size:17px;color:rgba(255,255,255,.66)}
+/* 播放键：一圈细白环，不填底色 */
+#nep-panel .nep-controls .nep-np-toggle{width:66px;height:66px;font-size:24px;box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.5)}
+#nep-panel .nep-controls .nep-np-toggle .fa-play{margin-left:3px}
+#nep-panel .nep-controls .nep-np-toggle:active{background:rgba(255,255,255,.14)}
 /* 还没有歌：封面位换成图标，给一个去首页的按钮，不显示红心和收藏 */
 .nep-np-blank{display:none;place-items:center;width:min(200px,50vw,25dvh);aspect-ratio:1;border-radius:22px;background:var(--nep-raise);
 color:var(--nep-ink-2);font-size:44px}
 .nep-np.nep-empty .nep-np-blank{display:grid}
-#nep-panel .nep-np.nep-empty :is(.nep-np-art,.nep-np-info .nep-icon,.nep-progress,.nep-controls){display:none}
+#nep-panel .nep-np.nep-empty :is(.nep-np-art,.nep-np-line,.nep-lyric,.nep-np-info .nep-icon,.nep-progress,.nep-controls){display:none}
 .nep-np.nep-empty .nep-np-stage{cursor:default}
 .nep-np.nep-empty .nep-np-info{margin-top:20px;text-align:center}
 #nep-panel .nep-np-cta{display:none;align-self:center;margin:18px 0 24px}
@@ -264,7 +325,8 @@ word-break:break-all;color:var(--nep-ink-2);max-height:220px;overflow:auto}
 #nep-panel .nep-danger{color:var(--nep-accent)}
 @media (prefers-reduced-motion:reduce){
 #nep-panel,#nep-panel.nep-closing,.nep-sheet,.nep-scrim,.nep-scrim.nep-leaving,.nep-scrim.nep-leaving .nep-sheet{animation-duration:.01s}
-.nep-switch::after,.nep-np-art{transition:none}}
+.nep-switch::after,.nep-np-art,.nep-np-face,.nep-lyric,.nep-ly,.nep-np-line{transition:none!important}
+.nep-np-bg img{animation:none}}
 `;
 
 // ---------- 状态 ----------
@@ -453,7 +515,7 @@ function build() {
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-label', '网易云音乐');
     root.innerHTML = `
-        <div class="nep-np-bg" hidden><img alt=""></div>
+        <div class="nep-np-bg" hidden><img alt=""><img alt=""></div>
         <div class="nep-top">
             <button type="button" class="nep-icon nep-back" aria-label="返回"><i class="fa-solid fa-chevron-left"></i></button>
             <h1></h1>
@@ -516,6 +578,14 @@ function build() {
         }
     }, true);
     root.addEventListener('pointerdown', onSwipeStart);
+    // 歌词：手指拖动时出定位线；拖进度、改倍速后重新对齐
+    for (const type of ['touchstart', 'touchend', 'touchcancel', 'pointerdown', 'pointerup', 'wheel']) {
+        root.addEventListener(type, onLyricTouch, { passive: true });
+    }
+    root.addEventListener('scroll', (e) => {
+        if (e.target.classList?.contains('nep-lyric-scroll')) onLyricScroll();
+    }, true);
+    for (const type of ['seeked', 'ratechange']) getAudio().addEventListener(type, () => syncLyric());
     root.addEventListener('click', onClick);
     root.addEventListener('submit', onSubmit);
     root.addEventListener('change', onChange);
@@ -588,6 +658,8 @@ export function close() {
     gen.listeners.delete(renderNow);
     clearInterval(progressTimer);
     clearTimeout(closeTimer);
+    clearTimeout(lyric.timer);
+    endScrub(false);
     closeTimer = setTimeout(() => {
         root.hidden = true;
         root.classList.remove('nep-closing');
@@ -965,10 +1037,21 @@ function syncQueueView() {
 // ---------- 正在播放 ----------
 
 function renderNowView() {
-    return `<div class="nep-np">
-        <div class="nep-np-stage" title="左右滑动切歌">
-            <div class="nep-np-art"><i class="fa-solid fa-music" aria-hidden="true"></i><img class="nep-np-cover" alt=""></div>
-            <span class="nep-np-blank" aria-hidden="true"><i class="fa-solid fa-music"></i></span></div>
+    return `<div class="nep-np" data-face="${lyric.face}">
+        <div class="nep-np-stage" data-act="face" role="button" tabindex="0" aria-label="切换封面和歌词（左右滑动切歌）">
+            <div class="nep-np-face">
+                <div class="nep-np-art"><i class="fa-solid fa-music" aria-hidden="true"></i><img class="nep-np-cover" alt=""></div>
+                <div class="nep-np-line" aria-hidden="true"></div>
+            </div>
+            <span class="nep-np-blank" aria-hidden="true"><i class="fa-solid fa-music"></i></span>
+            <div class="nep-lyric" aria-label="歌词">
+                <div class="nep-lyric-scroll"></div>
+                <div class="nep-ly-msg" hidden></div>
+                <div class="nep-ly-guide"><span>0:00</span>
+                    <button type="button" class="nep-icon" data-act="lyric-seek" aria-label="从这句开始播放" tabindex="-1"><i class="fa-solid fa-play"></i></button></div>
+                <button type="button" class="nep-icon nep-ly-tr" data-act="lyric-tr" hidden><span>译</span></button>
+            </div>
+        </div>
         <div class="nep-np-info">
             <div class="nep-np-text"><div class="nep-np-title"></div><div class="nep-np-sub"></div></div>
             <button type="button" class="nep-icon nep-like" data-act="like-current" aria-label="红心"><i class="fa-solid fa-heart nep-heart-off"></i></button>
@@ -978,9 +1061,9 @@ function renderNowView() {
             <div class="nep-times"><span class="nep-cur">0:00</span><span class="nep-dur">0:00</span></div></div>
         <div class="nep-controls">
             <button type="button" class="nep-icon nep-side nep-mode" data-act="mode" aria-label="播放模式"></button>
-            <button type="button" class="nep-icon" data-act="prev" aria-label="上一首"><i class="fa-solid fa-backward"></i></button>
+            <button type="button" class="nep-icon" data-act="prev" aria-label="上一首"><i class="fa-solid fa-backward-step"></i></button>
             <button type="button" class="nep-icon nep-np-toggle" data-act="toggle" aria-label="播放/暂停"><i class="fa-solid fa-play"></i></button>
-            <button type="button" class="nep-icon" data-act="next" aria-label="下一首"><i class="fa-solid fa-forward"></i></button>
+            <button type="button" class="nep-icon" data-act="next" aria-label="下一首"><i class="fa-solid fa-forward-step"></i></button>
             <button type="button" class="nep-icon nep-side" data-nav="queue" aria-label="播放队列"><i class="fa-solid fa-list-ul"></i></button>
         </div>
         <button type="button" class="nep-btn nep-btn-primary nep-np-cta" data-act="go-home">去首页选歌单</button>
@@ -1024,9 +1107,10 @@ function renderNow() {
     if (np) {
         np.classList.toggle('nep-playing', !!playing);
         np.classList.toggle('nep-empty', !t && !s.silent);
+        root.classList.toggle('nep-np-live', !!playing);
         // 顶栏写正在放的歌单名；深色底用封面的小图放大铺满
         top.querySelector('h1').textContent = (!s.silent && s.source?.name) || TITLES.now;
-        setSrc(root.querySelector('.nep-np-bg img'), t?.pic ? art(t.pic, 60) : '');
+        setBg(t?.pic ? art(t.pic, 32) : '');
         np.querySelector('.nep-np-title').textContent = title;
         const sub = np.querySelector('.nep-np-sub');
         sub.textContent = subText || '选一个歌单，或者搜一首歌';
@@ -1046,8 +1130,31 @@ function renderNow() {
         const mode = np.querySelector('.nep-mode');
         mode.innerHTML = `<i class="fa-solid ${MODES[s.mode][0]}"></i>`;
         mode.setAttribute('aria-label', `播放模式：${MODES[s.mode][1]}`);
+        loadLyric(t, s);
+        applyFace(np, t);
     }
     renderProgress();
+}
+
+/** 底图：新封面在另一张图里加载好再淡入，旧的淡出。 */
+function setBg(src) {
+    const bg = root.querySelector('.nep-np-bg');
+    if (bg.dataset.src === src) return;
+    bg.dataset.src = src;
+    const [a, b] = bg.querySelectorAll('img');
+    const shown = a.classList.contains('nep-show') ? a : b;
+    const next = shown === a ? b : a;
+    if (!src) {
+        a.classList.remove('nep-show');
+        b.classList.remove('nep-show');
+        return;
+    }
+    next.onload = () => {
+        if (bg.dataset.src !== src) return;
+        next.classList.add('nep-show');
+        shown.classList.remove('nep-show');
+    };
+    next.src = src;
 }
 
 function renderProgress() {
@@ -1063,6 +1170,293 @@ function renderProgress() {
     const seek = np.querySelector('.nep-seek');
     seek.value = Math.round(ratio * 1000);
     seek.style.setProperty('--nep-fill', `${seek.value / 10}%`);
+    syncLyric();
+}
+
+// ---------- 歌词 ----------
+// 中间一块在封面和歌词之间切换，选哪个记住。歌词按句高亮：到下一句开始时才醒一次（setTimeout），
+// 不跑逐帧循环；每秒的进度刷新、拖进度、暂停继续时再对一次时间。
+
+const FACE_KEY = 'nep:v1:np-face';
+const LYRIC_TR_KEY = 'nep:v1:lyric-tr';
+const LYRIC_LEAD = 0.18; // 提前一点点亮，听感上正好对上
+const lyricCache = new Map(); // id -> { pure, none, synced, lines } | { error }
+const lyric = {
+    id: null,
+    data: null,
+    error: '',
+    index: -2,
+    face: store.get(FACE_KEY, 'cover') === 'lyric' ? 'lyric' : 'cover',
+    tr: store.get(LYRIC_TR_KEY, true) !== false,
+    drawn: null, // 画在页面上的是哪一份歌词
+    timer: 0,
+    touching: false,
+    scrub: false,
+    scrubTimer: 0,
+    scrubLine: -1,
+};
+const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+async function fetchLyric(id) {
+    if (lyricCache.has(id)) return lyricCache.get(id);
+    let data;
+    try {
+        const r = await api('lyric', { id });
+        data = { pure: !!r.pure, none: !!r.none, synced: !!r.synced, lines: Array.isArray(r.lines) ? r.lines : [] };
+    } catch (error) {
+        const old = /404/.test(error?.message || '');
+        // 服务端插件旧版没有歌词接口：提示更新，不当成网络错误反复重试
+        data = { error: old ? '服务端插件更新到 0.7.0 后显示歌词' : '歌词没取到，点一下重试', old };
+    }
+    if (lyricCache.size >= 40) lyricCache.delete(lyricCache.keys().next().value);
+    if (!data.error || data.old) lyricCache.set(id, data);
+    return data;
+}
+
+function loadLyric(t, s) {
+    const id = t?.id ?? null;
+    if (id === lyric.id) {
+        if (lyric.data) drawLyric();
+        return;
+    }
+    lyric.id = id;
+    lyric.data = id != null ? lyricCache.get(id) || null : null;
+    lyric.index = -2;
+    drawLyric();
+    if (id == null || lyric.data) {
+        prefetchNextLyric(s);
+        return;
+    }
+    fetchLyric(id).then((data) => {
+        if (lyric.id !== id) return;
+        lyric.data = data;
+        drawLyric();
+        prefetchNextLyric(engine.getState());
+    });
+}
+
+/** 顺手取下一首的歌词，切过去时直接就有。 */
+function prefetchNextLyric(s) {
+    const next = s?.queue?.[s.index + 1];
+    if (next?.id != null && !lyricCache.has(next.id)) fetchLyric(next.id);
+}
+
+function lyricBox() {
+    return body?.querySelector('.nep-np .nep-lyric') || null;
+}
+
+/** 把当前这份歌词画进歌词页；同一份已经画过就不重画。 */
+function drawLyric() {
+    const box = lyricBox();
+    if (!box) return;
+    const d = lyric.data;
+    const key = `${lyric.id}:${d ? (d.error ? 'e' : 'ok') : 'loading'}`;
+    if (lyric.drawn === key && box.dataset.drawn === key) return;
+    lyric.drawn = key;
+    box.dataset.drawn = key;
+    lyric.index = -2;
+    endScrub(false);
+    const scroll = box.querySelector('.nep-lyric-scroll');
+    const msg = box.querySelector('.nep-ly-msg');
+    const lines = d?.lines || [];
+    let text = '';
+    if (lyric.id == null) text = '';
+    else if (!d) text = '歌词加载中…';
+    else if (d.error) text = d.error;
+    else if (d.pure) text = '纯音乐，请欣赏';
+    else if (!lines.length) text = '暂无歌词';
+    msg.hidden = !text;
+    msg.textContent = text;
+    if (d?.error && !d.old) msg.dataset.act = 'lyric-retry';
+    else msg.removeAttribute('data-act');
+    box.classList.toggle('nep-plain', !!d && !d.synced);
+    const hasTr = lines.some(l => l.tr);
+    box.querySelector('.nep-ly-tr').hidden = !hasTr;
+    applyTr(box);
+    scroll.innerHTML = lines.map((l, i) => `<p class="nep-ly" data-i="${i}">${esc(l.x)}${l.tr ? `<small>${esc(l.tr)}</small>` : ''}</p>`).join('');
+    scroll.scrollTop = 0;
+    const line = body.querySelector('.nep-np-line');
+    if (line) line.textContent = '';
+    syncLyric(true);
+}
+
+function applyTr(box) {
+    const btn = box.querySelector('.nep-ly-tr');
+    box.classList.toggle('nep-no-tr', !lyric.tr);
+    btn.classList.toggle('nep-on', lyric.tr);
+    btn.setAttribute('aria-label', lyric.tr ? '隐藏翻译' : '显示翻译');
+    btn.setAttribute('aria-pressed', String(lyric.tr));
+}
+
+/** 当前时间落在哪一句：最后一句开始时间不晚于现在的那句；还没到第一句时是 -1。 */
+function lyricIndexAt(lines, time) {
+    let lo = 0;
+    let hi = lines.length - 1;
+    let found = -1;
+    while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (lines[mid].t <= time) {
+            found = mid;
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return found;
+}
+
+/** 对一次时间：换句时挪高亮、滚动、换封面下那句，然后约好下一句开始时再来。instant：不要滚动动画。 */
+function syncLyric(instant = false) {
+    clearTimeout(lyric.timer);
+    lyric.timer = 0;
+    const box = lyricBox();
+    const d = lyric.data;
+    if (!box || !isOpen() || !d?.synced || !d.lines.length) return;
+    const s = engine.getState();
+    if (s.silent || s.track?.id !== lyric.id) return;
+    const now = (s.currentTime || 0) + LYRIC_LEAD;
+    const i = lyricIndexAt(d.lines, now);
+    if (i !== lyric.index) {
+        const scroll = box.querySelector('.nep-lyric-scroll');
+        const prev = lyric.index;
+        lyric.index = i;
+        for (const el of scroll.querySelectorAll('.nep-on, .nep-near')) el.classList.remove('nep-on', 'nep-near');
+        scroll.children[i - 1]?.classList.add('nep-near');
+        scroll.children[i + 1]?.classList.add('nep-near');
+        scroll.children[i]?.classList.add('nep-on');
+        setLine(i >= 0 ? d.lines[i].x : '', prev === -2 || instant);
+        if (!lyric.scrub) scrollLyric(instant || prev === -2 || Math.abs(i - prev) > 3);
+    }
+    const next = d.lines[i + 1];
+    if (s.playing && next && !document.hidden) {
+        const rate = getAudio().playbackRate || 1;
+        const wait = ((next.t - now) * 1000) / rate;
+        lyric.timer = setTimeout(syncLyric, Math.min(1000, Math.max(40, wait + 16)));
+    }
+}
+
+/** 封面下的那句：换句时淡出、换字、再淡入。 */
+function setLine(text, instant) {
+    const el = body?.querySelector('.nep-np-line');
+    if (!el || el.textContent === text) return;
+    if (instant || reduceMotion() || lyric.face === 'lyric') {
+        el.textContent = text;
+        return;
+    }
+    el.classList.add('nep-swap');
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+        el.textContent = text;
+        el.classList.remove('nep-swap');
+    }));
+}
+
+function scrollLyric(instant) {
+    const box = lyricBox();
+    if (!box) return;
+    const scroll = box.querySelector('.nep-lyric-scroll');
+    const el = scroll.children[Math.max(0, lyric.index)];
+    if (!el) return;
+    const top = el.offsetTop - (scroll.clientHeight - el.offsetHeight) / 2;
+    // 歌词页没显示时直接跳过去，切过来时已经在对的位置
+    const smooth = !instant && lyric.face === 'lyric' && !reduceMotion();
+    scroll.scrollTo({ top: Math.max(0, top), behavior: smooth ? 'smooth' : 'auto' });
+}
+
+/** 封面 / 歌词。还没有歌、静音播放时只有封面。 */
+function applyFace(np, t) {
+    const face = t ? lyric.face : 'cover';
+    if (np.dataset.face === face) return;
+    np.dataset.face = face;
+    const stage = np.querySelector('.nep-np-stage');
+    stage.setAttribute('aria-label', face === 'lyric' ? '回到封面' : '显示歌词（左右滑动切歌）');
+    if (face === 'lyric') scrollLyric(true);
+}
+
+function toggleFace() {
+    const s = engine.getState();
+    if (!s.track || s.silent) return;
+    lyric.face = lyric.face === 'lyric' ? 'cover' : 'lyric';
+    store.set(FACE_KEY, lyric.face);
+    endScrub(false);
+    const np = body.querySelector('.nep-np');
+    if (np) applyFace(np, s.track);
+    // 切回封面时把封面下那句补上（歌词页显示期间不更新它）
+    const d = lyric.data;
+    if (d?.synced && lyric.index >= 0) setLine(d.lines[lyric.index].x, true);
+}
+
+// 手指拖动歌词：暂停自动滚动，中间出现定位线；松手 2.5 秒后回到正在唱的那句
+function onLyricTouch(e) {
+    if (!e.target.closest?.('.nep-lyric-scroll')) return;
+    lyric.touching = e.type === 'touchstart' || e.type === 'pointerdown' || e.type === 'wheel';
+    if (e.type === 'wheel') startScrub();
+    if (!lyric.touching && lyric.scrub) armScrubEnd();
+}
+
+function onLyricScroll() {
+    if (!lyric.data?.synced) return;
+    if (!lyric.scrub) {
+        // 自动滚动不算；只有手指（或滚轮）带着动才出定位线
+        if (!lyric.touching) return;
+        startScrub();
+    }
+    const box = lyricBox();
+    const scroll = box.querySelector('.nep-lyric-scroll');
+    const mid = scroll.scrollTop + scroll.clientHeight / 2;
+    let best = -1;
+    let bestDist = Infinity;
+    for (const el of scroll.children) {
+        const dist = Math.abs(el.offsetTop + el.offsetHeight / 2 - mid);
+        if (dist < bestDist) {
+            bestDist = dist;
+            best = Number(el.dataset.i);
+        }
+    }
+    if (best !== lyric.scrubLine) {
+        scroll.children[lyric.scrubLine]?.classList.remove('nep-aim');
+        scroll.children[best]?.classList.add('nep-aim');
+    }
+    lyric.scrubLine = best;
+    const line = lyric.data.lines[best];
+    if (line) box.querySelector('.nep-ly-guide span').textContent = fmtTime(line.t);
+    if (!lyric.touching) armScrubEnd();
+}
+
+function startScrub() {
+    const box = lyricBox();
+    if (!box || lyric.face !== 'lyric') return;
+    lyric.scrub = true;
+    box.classList.add('nep-scrub');
+    box.querySelector('.nep-ly-guide button').tabIndex = 0;
+    armScrubEnd();
+}
+
+function armScrubEnd() {
+    clearTimeout(lyric.scrubTimer);
+    lyric.scrubTimer = setTimeout(() => endScrub(true), lyric.touching ? 4000 : 2500);
+}
+
+function endScrub(scrollBack) {
+    clearTimeout(lyric.scrubTimer);
+    if (!lyric.scrub) return;
+    lyric.scrub = false;
+    lyric.scrubLine = -1;
+    const box = lyricBox();
+    box?.querySelector('.nep-aim')?.classList.remove('nep-aim');
+    box?.classList.remove('nep-scrub');
+    if (box) box.querySelector('.nep-ly-guide button').tabIndex = -1;
+    if (scrollBack) scrollLyric(false);
+}
+
+function seekToScrubLine() {
+    const line = lyric.data?.lines?.[lyric.scrubLine];
+    endScrub(false);
+    if (!line) return;
+    unlock();
+    engine.seek(line.t);
+    if (!engine.getState().playing) engine.resume();
+    syncLyric();
+    scrollLyric(false);
 }
 
 // ---------- 滑动切歌：底部常驻条、「正在播放」的封面 ----------
@@ -1076,6 +1470,8 @@ function onSwipeStart(e) {
     const host = e.target.closest(SWIPE_HOSTS);
     const s = engine.getState();
     if (!host || e.target.closest('button') || !s.track || s.silent || swipe) return;
+    // 歌词页上竖着拖是看歌词，不切歌
+    if (host.classList.contains('nep-np-stage') && lyric.face === 'lyric') return;
     const target = host.querySelector(host.classList.contains('nep-nowbar') ? '.nep-nowbar-main' : '.nep-np-art');
     swipe = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), dx: 0, active: false, target };
     window.addEventListener('pointermove', onSwipeMove, { passive: false });
@@ -1842,8 +2238,41 @@ function onClick(e) {
         case 'next': return void engine.next();
         case 'like-current': {
             const t = engine.getState().track;
-            if (t) toggleLike(t);
+            if (!t) return;
+            // 点亮时心跳一下
+            if (!isLiked(t.id)) {
+                actEl.classList.remove('nep-pop');
+                void actEl.offsetWidth;
+                actEl.classList.add('nep-pop');
+            }
+            toggleLike(t);
             return;
+        }
+
+        // 封面和歌词
+        case 'face': {
+            if (!lyric.scrub) return void toggleFace();
+            // 拖着看歌词时点一句：从这句开始放；点空白处：回到正在唱的那句
+            const p = e.target.closest('.nep-ly');
+            if (p) {
+                lyric.scrubLine = Number(p.dataset.i);
+                return void seekToScrubLine();
+            }
+            return void endScrub(true);
+        }
+        case 'lyric-seek': return void seekToScrubLine();
+        case 'lyric-tr': {
+            lyric.tr = !lyric.tr;
+            store.set(LYRIC_TR_KEY, lyric.tr);
+            const box = lyricBox();
+            if (box) applyTr(box);
+            return void scrollLyric(true);
+        }
+        case 'lyric-retry': {
+            const t = engine.getState().track;
+            lyricCache.delete(t?.id);
+            lyric.id = undefined;
+            return void loadLyric(t, engine.getState());
         }
         case 'collect-current': return void openSheet(engine.getState().track, 'collect');
 

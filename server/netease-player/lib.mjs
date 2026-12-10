@@ -156,3 +156,84 @@ export async function getSongUrl(id, level, ctx) {
         code: item.code ?? 200,
     };
 }
+
+// ---------- 歌词：把网易云的 LRC（和翻译）合成一行一句 ----------
+
+const TIME_TAG = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
+
+/** 解析一段 LRC：返回 { lines: [{ t, x }], offset }，t 为秒。没有时间标签的文字行放进 plain。 */
+export function parseLrc(text) {
+    const timed = [];
+    const plain = [];
+    let offset = 0;
+    for (const raw of String(text || '').split(/\r?\n/)) {
+        const line = raw.trim();
+        if (!line) continue;
+        // 网易云在开头放作词、作曲等信息，写成 {"t":0,"c":[{"tx":"作词: "},{"tx":"某某"}]}
+        if (line.startsWith('{')) {
+            try {
+                const obj = JSON.parse(line);
+                const x = (Array.isArray(obj.c) ? obj.c : []).map(c => c?.tx || '').join('').trim();
+                if (x && Number.isFinite(obj.t)) timed.push({ t: obj.t / 1000, x });
+            } catch {
+                // 不是 JSON 就当普通文字
+            }
+            continue;
+        }
+        const off = /^\[offset:\s*([+-]?\d+)\s*\]$/i.exec(line);
+        if (off) {
+            offset = Number(off[1]) / 1000;
+            continue;
+        }
+        if (/^\[[a-z]+:[^\]]*\]$/i.test(line)) continue; // [ar:] [ti:] [by:] 这类标签
+        const times = [];
+        let rest = line;
+        TIME_TAG.lastIndex = 0;
+        let m;
+        let end = 0;
+        while ((m = TIME_TAG.exec(line)) && m.index === end) {
+            const frac = m[3] ? Number(m[3]) / 10 ** m[3].length : 0;
+            times.push(Number(m[1]) * 60 + Number(m[2]) + frac);
+            end = TIME_TAG.lastIndex;
+        }
+        rest = line.slice(end).trim();
+        if (!times.length) {
+            plain.push(line);
+            continue;
+        }
+        if (!rest) continue; // 空行：间奏，上一句保持
+        for (const t of times) timed.push({ t, x: rest });
+    }
+    // offset 为正表示歌词提前
+    const lines = timed.map(l => ({ t: Math.max(0, l.t - offset), x: l.x })).sort((a, b) => a.t - b.t);
+    return { lines, plain };
+}
+
+const round = (t) => Math.round(t * 100) / 100;
+
+/** 原文和翻译按时间对齐；翻译的时间常常差几十毫秒，0.35 秒内都算同一句。 */
+export function mergeLyric(lrc, tlyric) {
+    const main = parseLrc(lrc);
+    if (!main.lines.length) {
+        return { synced: false, lines: main.plain.map(x => ({ t: null, x })) };
+    }
+    const trans = parseLrc(tlyric).lines;
+    let j = 0;
+    const lines = main.lines.map((l) => {
+        while (j < trans.length && trans[j].t < l.t - 0.35) j++;
+        const tr = j < trans.length && Math.abs(trans[j].t - l.t) <= 0.35 ? trans[j].x : '';
+        return tr && tr !== l.x ? { t: round(l.t), x: l.x, tr } : { t: round(l.t), x: l.x };
+    });
+    return { synced: true, lines };
+}
+
+/** 取一首歌的歌词。pure：纯音乐；none：网易云没有收录。 */
+export async function getLyric(id, ctx) {
+    const body = await callNcm('lyric', { id }, ctx);
+    if (body?.nolyric) return { pure: true, synced: false, lines: [] };
+    const merged = mergeLyric(body?.lrc?.lyric, body?.tlyric?.lyric);
+    if (!merged.lines.length) return { none: true, synced: false, lines: [] };
+    // 整首只有一句「纯音乐，请欣赏」之类
+    if (merged.lines.length <= 2 && merged.lines.some(l => /纯音乐/.test(l.x))) return { pure: true, synced: false, lines: [] };
+    return merged;
+}

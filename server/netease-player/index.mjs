@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { callNcm, getSongUrl, mapTrack, parseCookieString, LEVELS } from './lib.mjs';
+import { callNcm, getSongUrl, getLyric, mapTrack, parseCookieString, LEVELS } from './lib.mjs';
 
 const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.join(PLUGIN_DIR, 'data');
@@ -20,7 +20,7 @@ const PLUGIN_VERSION = (() => {
 export const info = {
     id: 'netease-player',
     name: 'NetEase Player',
-    description: 'NetEase Cloud Music search, playlists, recommendations, likes, playlist edits, play URLs and QR login for the in-page player.',
+    description: 'NetEase Cloud Music search, playlists, recommendations, likes, playlist edits, play URLs, lyrics and QR login for the in-page player.',
 };
 
 // ---------- 登录 cookie：只存在服务器本地，按酒馆用户分开 ----------
@@ -425,6 +425,18 @@ export async function init(router) {
         const id = toId(body.id);
         const level = LEVELS.includes(body.level) ? body.level : 'standard';
         return await getSongUrl(id, level, ctxOf(req));
+    });
+
+    // 歌词和登录无关，所有人共用一份缓存；单独存放，免得挤掉歌单缓存
+    const lyrics = new Map();
+    route(router, '/lyric', async (req, body) => {
+        const id = toId(body.id);
+        const hit = lyrics.get(id);
+        if (hit && hit.expires > Date.now()) return hit.value;
+        const value = await getLyric(id, ctxOf(req, { auth: false }));
+        if (lyrics.size >= 120) lyrics.delete(lyrics.keys().next().value);
+        lyrics.set(id, { value, expires: Date.now() + 6 * 60 * 60 * 1000 });
+        return value;
     });
 
     console.log('[netease-player] loaded（接口包会在第一次使用时才载入）');
