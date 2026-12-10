@@ -4,6 +4,7 @@ import {
     api, store, settings, saveSettings, getLog, clearLog, getLoads, clearLoads, gen, miniBar, resetFloatPosition, likes,
     setEntry, setGlass, setGlassFx, ENTRY_OPTIONS, GLASS_OPTIONS, GLASSFX_OPTIONS,
     unlock, isUnlocked, SERVER_MIN, versionLess, applyBusy, getAudio,
+    serverUpdateStatus, serverUpdateText, restartServer, restartResultText, bundledServerVersion,
 } from './index.js';
 import * as engine from './engine.js';
 
@@ -761,6 +762,7 @@ function renderBody() {
     body.innerHTML = (renderers[renderedView] || renderHome)();
     watchMore();
     if (renderedView === 'now') renderNow();
+    if (renderedView === 'settings') showServerUpdate();
 }
 
 /** 面板重新打开、页面没换：播放状态、红心、歌单数据在收起期间可能变了，逐项对齐。 */
@@ -1799,12 +1801,15 @@ function renderSettings() {
     const loadText = loads.map(l => `${new Date(l.t).getMonth() + 1}/${new Date(l.t).getDate()} ${clock(l.t)} ${l.reason}`).join('\n');
     const minutes = [1, 3, 5, 10].map(n => `<option value="${n}" ${Number(settings.statusMinutes) === n ? 'selected' : ''}>${n} 分钟</option>`).join('');
     const sv = state.account?.pluginVersion || '';
+    const u = state.account?.update;
+    const how = u ? `（${u.git ? `Git 安装${u.commit ? ` ${esc(u.commit)}` : ''}，${u.autoUpdate ? '重启时自动更新' : '自动更新已关'}` : '手动安装'}）` : '';
     const serverLine = sv
-        ? `服务端插件 ${esc(sv)}${versionLess(sv, SERVER_MIN) ? `，低于 ${SERVER_MIN}，需在服务器上更新` : ''}`
+        ? `服务端插件 ${esc(sv)}${how}${versionLess(sv, SERVER_MIN) ? `，低于 ${SERVER_MIN}，需在服务器上更新` : ''}`
         : (state.account ? `服务端插件版本未知（0.5.2 或更早），需在服务器上更新到 ${SERVER_MIN}` : '');
     return `
         <div class="nep-group-title">网易云账号</div>
         <div class="nep-group">${renderAccount()}</div>
+        <div class="nep-server-update" hidden></div>
 
         <div class="nep-group-title">外观</div>
         <div class="nep-group">
@@ -1843,6 +1848,60 @@ function renderSettings() {
             <div class="nep-hint">停止播放、清空队列，收起悬浮胶囊或迷你播放条；登录状态保留。从魔法棒菜单或扩展设置再次打开时恢复。</div>
             <button type="button" class="nep-set nep-set-btn nep-danger" data-act="shutdown"><span>停止并关闭</span></button>
         </div>`;
+}
+
+// ---------- 服务端插件更新（账号与设置页顶部，只在服务器上的插件落后时出现） ----------
+
+let serverRestarting = false;
+let serverMsg = ''; // 重启的进度和结果；设置页重画后照样显示
+
+function serverBox(inner) {
+    const box = body?.querySelector('.nep-server-update');
+    if (!box) return;
+    box.hidden = !inner;
+    box.innerHTML = inner ? `<div class="nep-group-title">服务端插件</div><div class="nep-group">${inner}</div>` : '';
+}
+
+async function showServerUpdate(step = '') {
+    if (!body?.querySelector('.nep-server-update')) return;
+    if (serverRestarting || (serverMsg && !step)) {
+        serverBox(`<div class="nep-hint" role="status">${esc(serverMsg)}</div>`);
+        if (serverRestarting) return;
+    }
+    const st = await serverUpdateStatus();
+    if (serverRestarting || view().view !== 'settings') return;
+    if (!st.behind) {
+        if (!serverMsg) serverBox('');
+        return;
+    }
+    const btn = (act, text, primary) => `<button type="button" class="nep-btn nep-btn-sm${primary ? ' nep-btn-primary' : ''}" data-act="${act}">${text}</button>`;
+    const note = serverMsg ? `<div class="nep-hint">${esc(serverMsg)}</div>` : '';
+    serverBox(step === 'confirm'
+        ? `<div class="nep-hint">重启期间（一般十几秒）搜歌、打开歌单会失败，正在生成的回复会中断。</div>
+            <div class="nep-btn-row">${btn('server-restart-confirm', '确认重启', true)}${btn('server-restart-cancel', '取消')}</div>`
+        : `${note}<div class="nep-hint">${serverUpdateText(st)}</div>${st.how === 'restart' ? `<div class="nep-btn-row">${btn('server-restart', '重启酒馆并更新', true)}</div>` : ''}`);
+}
+
+async function runServerRestart() {
+    if (serverRestarting) return;
+    const say = (text) => {
+        serverMsg = text;
+        serverBox(`<div class="nep-hint" role="status">${esc(text)}</div>`);
+    };
+    serverRestarting = true;
+    say('正在重启酒馆…');
+    let res = null;
+    try {
+        res = await restartServer((sec) => say(`正在重启酒馆，等它重新起来…（${sec} 秒）`));
+        serverMsg = restartResultText(res, await bundledServerVersion());
+    } catch (error) {
+        serverMsg = `没能重启：${error?.message || error}`;
+    } finally {
+        serverRestarting = false;
+    }
+    toast(/已更新/.test(serverMsg) ? 'success' : 'info', serverMsg);
+    if (res?.ok && !res.relogin) refreshAccount(); // 设置页会重画，诊断里的版本跟着更新
+    else showServerUpdate();
 }
 
 // ---------- 数据 ----------
@@ -2305,6 +2364,9 @@ function onClick(e) {
             });
             return;
         case 'float-reset': return void resetFloatPosition();
+        case 'server-restart': return void showServerUpdate('confirm');
+        case 'server-restart-cancel': return void showServerUpdate();
+        case 'server-restart-confirm': return void runServerRestart();
         case 'log-refresh': return void renderBody();
         case 'log-clear':
             clearLog();

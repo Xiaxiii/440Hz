@@ -5,3 +5,5 @@ data/
 cookie-*.json
 # 端到端测试的截图（可能拍到二维码和昵称）
 tests/*.png
+# 整个仓库克隆到 plugins/ 当服务端插件时，npm 在根目录生成的锁文件（不提交，否则 git pull 会冲突）
+/package-lock.json

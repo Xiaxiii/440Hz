@@ -211,6 +211,13 @@ const check = (cond, msg) => { console.log(`${cond ? 'PASS' : 'FAIL'} ${msg}`); 
     return { a: await call(11), pure: await call(12), none: await call(13) }; });
   check(lyApi.a.ok && lyApi.a.synced && lyApi.a.lines[0].x === '作词: 测试' && lyApi.a.lines[1].tr === 'The pool never ranks anyone' && lyApi.pure.pure && lyApi.none.none,
     `服务端歌词接口：合并翻译、纯音乐、未收录: ${JSON.stringify({ first: lyApi.a.lines?.slice(0, 2), pure: lyApi.pure, none: lyApi.none })}`);
+  // 自动更新：测试环境是手动放的插件、也不是 pm2 运行，重启接口必须拒绝，不能真把酒馆关掉
+  const upd = await page.evaluate(async () => { const call = async (p) => (await (await fetch('/api/plugins/netease-player/' + p, { method: 'POST', headers: SillyTavern.getContext().getRequestHeaders(), body: '{}' })).json());
+    return { status: (await call('status')).update, restart: await call('restart') }; });
+  check(upd.status && upd.status.git === false && upd.status.canRestart === false && upd.status.started > 0 && !upd.restart.ok && /Git/.test(upd.restart.error),
+    `手动安装时 status 报告不能一键更新，重启接口拒绝: ${JSON.stringify(upd)}`);
+  await sleep(1000);
+  check(await page.evaluate(async () => (await fetch('/csrf-token')).ok), '拒绝后酒馆仍在运行');
   await page.click('#nep-panel .nep-controls [data-act=toggle]');
   await page.waitForFunction(() => !document.getElementById('nep-audio').paused);
   // 静音键在「正在播放」的顶栏

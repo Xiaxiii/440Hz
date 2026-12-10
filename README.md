@@ -31,8 +31,56 @@ https://github.com/Xiaxiii/Golky-body-
 
 ### 2. 服务端插件
 
-按 [server/netease-player/README.md](server/netease-player/README.md) 操作：把 `server/netease-player` 文件夹放进酒馆的 `plugins/`、
-`npm install`、在 `config.yaml` 里设 `enableServerPlugins: true`、重启酒馆。
+服务端插件酒馆不能在网页里装，第一次要在服务器上操作。推荐用 Git 装：把整个仓库克隆进 `plugins/`，
+之后酒馆**每次启动都会自己去 GitHub 拉新版**，在手机上点「重启酒馆并更新」就能更新服务端，不用再登服务器。
+
+**新装**（酒馆在 `/root/SillyTavern`、用 pm2 的 `start` 进程运行；前端已经按上一步装好）：
+
+```bash
+cd /root/SillyTavern && git clone https://github.com/Xiaxiii/Golky-body- plugins/netease-player && (cd plugins/netease-player && npm install --omit=dev --no-package-lock) && grep -E '^enableServerPlugins(AutoUpdate)?:' config.yaml
+```
+最后两行应是 `enableServerPlugins: true` 和 `enableServerPluginsAutoUpdate: true`；不是就改成 true。然后 `pm2 restart start`。
+前端装的不是默认分支的，克隆时加 `-b 分支名`，两边保持同一个分支。
+
+**以前手动装过**（把文件复制进 `plugins/netease-player` 的，包括按 INSTALL.md 粘贴安装的）：执行下面「服务端改成自动更新」，做一次就行。
+
+也可以继续手动安装，见 [server/netease-player/README.md](server/netease-player/README.md)；那样以后每次服务端更新都要在服务器上覆盖文件。
+
+### 服务端改成自动更新（做一次，以后不用再登服务器）
+
+在服务器上整段粘贴：
+
+```bash
+cd /root/SillyTavern && ( set -e
+EXT=$(find data public/scripts/extensions/third-party -maxdepth 7 -path '*/server/netease-player/index.mjs' 2>/dev/null | sed 's#/server/netease-player/index.mjs$##' | while read -r d; do git -C "$d" remote get-url origin >/dev/null 2>&1 && echo "$d" && break; done)
+[ -n "$EXT" ] || { echo "front-end extension (git) not found"; false; }
+URL=$(git -C "$EXT" remote get-url origin); BR=$(git -C "$EXT" rev-parse --abbrev-ref HEAD); echo "repo: $URL ($BR)"
+P=plugins/netease-player; NEW=/tmp/nep-plugin-new; BAK=/root/nep-plugin-backup-$(date +%Y%m%d%H%M%S)
+rm -rf "$NEW"; git clone -q -b "$BR" "$URL" "$NEW"
+[ -f "$NEW/package.json" ] || { echo "this branch has no root package.json yet"; false; }
+cp -a "$P/node_modules" "$NEW/"; [ -d "$NEW/node_modules/@neteasecloudmusicapienhanced/api" ]
+mkdir -p "$NEW/server/netease-player/data"; [ ! -d "$P/data" ] || cp -a "$P/data/." "$NEW/server/netease-player/data/"
+mv "$P" "$BAK"; mv "$NEW" "$P"; echo "old plugin saved to $BAK"
+! grep -qE '^enableServerPluginsAutoUpdate: *false' config.yaml || echo "WARN: enableServerPluginsAutoUpdate is false in config.yaml, set it to true"
+pm2 restart start >/dev/null ) && echo "MIGRATE OK" || echo "MIGRATE FAIL"
+```
+
+命令做的事：从前端扩展目录读出它是从哪个仓库、哪个分支装的，把同一个分支克隆一份，带上原来的依赖（`node_modules`，不用重新下载）和登录 cookie，
+换掉 `plugins/netease-player`，再重启酒馆。旧插件整个移到 `/root/nep-plugin-backup-时间`，不删除。
+
+- 最后一行是 `MIGRATE OK` 就完成了。打开播放器「账号与设置」→「诊断」，服务端插件后面写着「Git 安装…，重启时自动更新」。登录状态不受影响。
+- `MIGRATE FAIL` 时什么都没换，原插件照常工作；上面几行会写原因。`this branch has no root package.json yet` 说明前端还没更新到 0.9.0，先更新前端再执行。
+- `front-end extension (git) not found`：前端不是用「安装扩展」（Git）装的，比如是按 INSTALL.md 粘贴安装的。先在酒馆里用 Git 链接重新装一遍前端，再执行。
+- 出现 `WARN: enableServerPluginsAutoUpdate is false` 时，把 `config.yaml` 里这一项改成 `true`，否则重启也不会更新。
+- 想退回手动安装：`cd /root/SillyTavern && rm -rf plugins/netease-player && mv /root/nep-plugin-backup-时间 plugins/netease-player && pm2 restart start`。
+
+**以后怎么更新**：扩展设置里「网易云播放器」条目点「检查更新」→「更新」，更新的是前端；服务端也有新版时，下面会出现「重启酒馆并更新」，
+点它再点「确认重启」，等十几秒就显示「服务端已更新到 …」。播放器「账号与设置」顶部也会出现同样的按钮。
+
+- 重启期间正在放的歌不受影响（歌是手机直接从网易云拉的），搜歌、打开歌单会失败几秒，**正在生成的回复会中断**，所以生成时按钮会拒绝重启。
+- 只有管理员账号能点。酒馆不是用 pm2 运行的话，按钮不出现，会提示在服务器上手动重启（启动时照样自动更新）。
+- 酒馆启动时连不上 GitHub，就用旧版照常启动，页面会提示「服务端还是旧版本，过一会儿再重启一次」。
+- 新版服务端需要新的 npm 依赖时（很少），重启后插件会加载失败，页面会提示，这时要登服务器在 `plugins/netease-player` 里执行一次 `npm install --omit=dev --no-package-lock`。
 
 ### 升级到 0.6
 
@@ -72,15 +120,12 @@ https://github.com/Xiaxiii/Golky-body-
 
 ### 0.9.0
 
-「正在播放」改版，加了歌词。**前端和服务端都要更新**（歌词接口在服务端插件 0.7.0 里）：
+「正在播放」改版，加了歌词；服务端插件改成可以在手机上一键更新。**前端和服务端都要更新**（歌词接口在服务端插件 0.7.0 里）：
 
 1. 酒馆「管理扩展」里更新网易云播放器，或在扩展设置的「网易云播放器」条目里点「检查更新」→「更新」→「刷新页面」。
-2. 在服务器上用扩展目录里的新文件覆盖服务端插件，再重启酒馆（依赖没变，不用重新 `npm install`）：
-   ```bash
-   cd /root/SillyTavern
-   SRC=$(find data public/scripts/extensions/third-party -maxdepth 7 -path '*/server/netease-player/package.json' -exec grep -l '"version": "0.7.0"' {} + 2>/dev/null | head -1 | xargs -r dirname); echo "SRC=$SRC"; [ -n "$SRC" ] && cp "$SRC"/*.mjs "$SRC"/package.json plugins/netease-player/ && pm2 restart start >/dev/null && grep '"version"' plugins/netease-player/package.json && echo UPDATE OK || echo UPDATE FAIL
-   ```
-   最后一行为 `UPDATE OK` 即完成。只更新了前端时，播放照常，歌词页显示「服务端插件更新到 0.7.0 后显示歌词」。
+2. 在服务器上执行一次上面的「服务端改成自动更新」。它直接装上 0.7.0，也是**最后一次需要登服务器**；以后服务端有新版，在手机上点「重启酒馆并更新」即可。
+
+只更新了前端时，播放照常，歌词页显示「服务端插件更新到 0.7.0 后显示歌词」。
 
 改了什么：
 
@@ -91,6 +136,8 @@ https://github.com/Xiaxiii/Golky-body-
 - **底色**：封面放大铺满做模糊底，播放时极慢地漂移、旋转（暂停、酒馆生成回复期间、系统开了「减弱动态效果」时停住）；换歌时新底色淡入，不闪黑。
 - **按键和进度条**：上一首 / 下一首换成带竖线的样式，播放键是一圈细白环；进度条变细，按住时圆点放大。点亮红心时心跳一下。
 - **不卡顿**：歌词不跑逐帧循环，只在下一句开始时醒一次；模糊底不用滤镜，而是把 32px 的小图拉大，图层只占一张小图的显存。
+- **服务端一键更新**：仓库根目录加了 `package.json`，整个仓库克隆进 `plugins/` 就是服务端插件，酒馆每次启动自动 `git pull`。
+  服务端落后于前端时，扩展设置条目和「账号与设置」里出现「重启酒馆并更新」，重启后自动确认更新到了哪个版本。见上面「服务端改成自动更新」。
 
 ### 0.8.0
 

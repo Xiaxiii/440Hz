@@ -1,0 +1,9 @@
+{
+  "name": "netease-player",
+  "private": true,
+  "description": "SillyTavern NetEase player. The repo root is the front-end extension; cloned into plugins/, it is also the server plugin (main below), and SillyTavern git-pulls it on every start.",
+  "main": "server/netease-player/index.mjs",
+  "dependencies": {
+    "@neteasecloudmusicapienhanced/api": "4.41.1"
+  }
+}

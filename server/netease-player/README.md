@@ -5,6 +5,10 @@
 
 服务端插件酒馆不能在网页里安装，要在运行酒馆的电脑或服务器上手动操作，一共三步。
 
+> **推荐改用 Git 安装**：把整个仓库克隆成 `plugins/netease-player`，酒馆每次启动会自己更新它，以后在手机上点「重启酒馆并更新」即可，
+> 见根目录 README「2. 服务端插件」和「服务端改成自动更新」。Git 安装时自检命令是 `node plugins/netease-player/server/netease-player/selftest.mjs`。
+> 下面是手动安装：以后每次服务端更新都要在服务器上覆盖文件。
+
 ## 1. 把插件放进 `plugins/`
 
 最终要得到这样的目录（`SillyTavern` 是酒馆的安装目录）：

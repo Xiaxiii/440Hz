@@ -1514,6 +1514,98 @@ async function serverVersion() {
     return '0.5';
 }
 
+// ---------- 服务端插件的更新 ----------
+// 服务端插件和前端在同一个仓库里。前端目录里那份 server/netease-player/package.json 的版本，
+// 就是这一版前端配套的服务端版本；服务器上跑的插件低于它，就是该更新了。
+
+let bundledServerPromise = null;
+export function bundledServerVersion() {
+    bundledServerPromise ??= manifestVersion(EXT_URL('server/netease-player/package.json'));
+    return bundledServerPromise;
+}
+
+const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+/**
+ * 服务器上的插件要不要更新、在这里能不能一键更新。
+ * how：restart 点按钮重启即可；migrate 还是手动装的，要在服务器上改成 Git 安装一次；
+ * enable-auto 酒馆关了插件自动更新；manual-restart 不是 pm2 运行；need-admin 不是管理员。
+ */
+export async function serverUpdateStatus() {
+    const [status, latest] = await Promise.all([api('status').catch(() => null), bundledServerVersion()]);
+    const sv = status?.pluginVersion || '';
+    const u = status?.update || null;
+    let how = 'migrate';
+    if (u?.git) {
+        if (!u.autoUpdate) how = 'enable-auto';
+        else if (!u.pm2) how = 'manual-restart';
+        else if (!u.admin) how = 'need-admin';
+        else how = 'restart';
+    }
+    return { reachable: !!status, sv, latest, behind: !!sv && !!latest && versionLess(sv, latest), how, update: u };
+}
+
+/** 一句话说明服务端该怎么更新（HTML 已转义）。 */
+export function serverUpdateText(st) {
+    const e = (t) => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const head = `服务端插件有新版（${e(st.sv)} → ${e(st.latest)}）。`;
+    switch (st.how) {
+        case 'restart': return `${head}重启酒馆后自动更新，一般十几秒。正在放的歌不受影响，正在生成的回复会中断。`;
+        case 'enable-auto': return `${head}酒馆的 config.yaml 里 enableServerPluginsAutoUpdate 是 false，改成 true 后重启酒馆就会自动更新。`;
+        case 'manual-restart': return `${head}酒馆不是用 pm2 运行的，没法从这里重启；在服务器上重启酒馆，启动时会自动更新。`;
+        case 'need-admin': return `${head}用管理员账号登录酒馆后，可以在这里一键重启更新。`;
+        default: return `${head}现在的插件是手动放进去的，需要在服务器上按 README「服务端改成自动更新」执行一次；以后在这里点一下就能更新。`;
+    }
+}
+
+/**
+ * 重启酒馆来更新服务端插件，等它重新起来。onProgress(秒) 每次轮询前调用。
+ * 返回 { ok, version, commit } | { ok: true, relogin } | { ok: false, reason }。
+ */
+export async function restartServer(onProgress) {
+    if (gen.state === 'generating') throw new Error('酒馆正在生成回复，等它写完再重启');
+    const r = await api('restart');
+    log('重启酒馆', `更新服务端，当前 ${r.from}`);
+    const t0 = Date.now();
+    let missingSince = 0;
+    await wait(2500);
+    while (Date.now() - t0 < 180 * 1000) {
+        onProgress?.(Math.round((Date.now() - t0) / 1000));
+        try {
+            const s = await api('status');
+            if (s.update?.started && s.update.started !== r.started) {
+                log('酒馆已重启', `服务端 ${s.pluginVersion}${s.update.commit ? ` (${s.update.commit})` : ''}`);
+                return { ok: true, version: s.pluginVersion, commit: s.update.commit || '' };
+            }
+        } catch (error) {
+            const m = String(error?.message || '');
+            if (/登录已失效/.test(m)) return { ok: true, relogin: true };
+            // 酒馆回来了但插件没加载上：多半是新版需要的依赖没装
+            if (/404/.test(m)) {
+                missingSince ||= Date.now();
+                if (Date.now() - missingSince > 12 * 1000) return { ok: false, reason: 'not-loaded' };
+            } else {
+                missingSince = 0;
+            }
+        }
+        await wait(1500);
+    }
+    return { ok: false, reason: 'timeout' };
+}
+
+/** 重启结果说成一句话。latest：前端配套的服务端版本。 */
+export function restartResultText(res, latest) {
+    if (res.relogin) return '酒馆已重启，刷新页面后重新登录即可。';
+    if (res.ok) {
+        const v = `${res.version}${res.commit ? `（${res.commit}）` : ''}`;
+        return latest && versionLess(res.version, latest)
+            ? `酒馆已重启，但服务端还是 ${v}：这次多半没连上 GitHub，过一会儿再重启一次试试。`
+            : `服务端已更新到 ${v}。`;
+    }
+    if (res.reason === 'not-loaded') return '酒馆已重启，但服务端插件没有加载上。请在服务器上执行 pm2 logs start 看报错（新版可能需要重新 npm install）。';
+    return '等了 3 分钟酒馆还没回来。请在服务器上执行 pm2 status、pm2 logs start 看看。';
+}
+
 function bindUpdater(el) {
     const ver = el.querySelector('.nep-ver');
     const msg = el.querySelector('.nep-update-msg');
@@ -1527,12 +1619,20 @@ function bindUpdater(el) {
         runningVersion = v;
         ver.textContent = v ? `v${v}` : '';
     });
-    // 展开条目时顺带看一眼服务端插件版本，落后时提示手动更新
+    // 服务端插件落后时：能一键更新就给「重启酒馆并更新」按钮，否则说明怎么做
+    const serverNote = async (prefix = '') => {
+        const st = await serverUpdateStatus();
+        if (!st.behind) return false;
+        say(`${prefix}${serverUpdateText(st)}${st.how === 'restart' ? button('restart-server', 'fa-power-off', '重启酒馆并更新') : ''}`);
+        return true;
+    };
+    // 展开条目时顺带看一眼服务端插件版本
     let serverChecked = false;
     el.querySelector('.inline-drawer-toggle').addEventListener('click', async () => {
         if (serverChecked) return;
         serverChecked = true;
         const sv = await serverVersion();
+        if (await serverNote()) return;
         if (sv && versionLess(sv, SERVER_MIN)) {
             say(`服务端插件版本较旧（${esc(sv)}）。更新到 ${SERVER_MIN} 后首页显示个人简介与地区，收藏到歌单不再需要二次核对。按 README「升级到 0.6」在服务器上覆盖插件文件并重启酒馆。`);
         }
@@ -1541,8 +1641,13 @@ function bindUpdater(el) {
     msg.parentElement.addEventListener('click', async (e) => {
         const b = e.target.closest('[data-act]');
         const act = b?.dataset.act;
-        if (!['check', 'update', 'reload'].includes(act)) return;
+        if (!['check', 'update', 'reload', 'restart-server', 'restart-confirm', 'restart-cancel'].includes(act)) return;
         if (act === 'reload') return void location.reload();
+        if (act === 'restart-cancel') return void serverNote();
+        // 重启会打断所有人正在生成的回复：先确认一次
+        if (act === 'restart-server') {
+            return void say(`重启期间（一般十几秒）搜歌、打开歌单会失败，正在生成的回复会中断。${button('restart-confirm', 'fa-power-off', '确认重启')}${button('restart-cancel', 'fa-xmark', '取消')}`);
+        }
         if (busy) return;
         busy = true;
         const icon = b.querySelector('i');
@@ -1553,6 +1658,9 @@ function bindUpdater(el) {
                 const v = await extApi('version');
                 const disk = await manifestVersion(EXT_URL('manifest.json'));
                 if (v.isUpToDate) {
+                    // 前端已是最新，但服务端可能还没跟上
+                    bundledServerPromise = null;
+                    if (await serverNote(`前端已是最新（${esc(disk || runningVersion)}）。`)) return;
                     // 已经更新过但还没刷新页面：磁盘上的版本比正在运行的新
                     say(disk && disk !== runningVersion
                         ? `已是最新版本（${esc(disk)}），刷新页面后生效。${button('reload', 'fa-arrows-rotate', '刷新页面')}`
@@ -1562,15 +1670,22 @@ function bindUpdater(el) {
                     const remote = await manifestVersion(`https://raw.githubusercontent.com/Xiaxiii/Golky-body/${branch}/manifest.json`);
                     say(`检测到新版本${remote ? `（${esc(remote)}）` : ''}。${button('update', 'fa-download', '更新')}`);
                 }
+            } else if (act === 'restart-confirm') {
+                say('正在重启酒馆…');
+                const res = await restartServer((sec) => say(`正在重启酒馆，等它重新起来…（${sec} 秒）`));
+                say(esc(restartResultText(res, await bundledServerVersion())) + (res.relogin ? button('reload', 'fa-arrows-rotate', '刷新页面') : ''));
             } else if (act === 'update') {
                 say('正在更新…');
                 const v = await extApi('update');
                 const disk = await manifestVersion(EXT_URL('manifest.json'));
                 say(v.isUpToDate ? '已是最新版本。'
                     : `已更新${disk ? `到 ${esc(disk)}` : ''}，刷新页面后生效。${button('reload', 'fa-arrows-rotate', '刷新页面')}`);
-                // 新版要求的服务端插件版本更高时提醒
-                const sv = await serverVersion();
-                if (sv && versionLess(sv, SERVER_MIN)) msg.insertAdjacentHTML('beforeend', `<small>服务端插件（${esc(sv)}）也需要在服务器上更新，见 README。</small>`);
+                // 新版配套的服务端插件更高时，接着提示更新服务端（新版本号要刷新页面后才读得到，这里直接读磁盘上的）
+                bundledServerPromise = null;
+                const st = await serverUpdateStatus();
+                if (st.behind) {
+                    msg.insertAdjacentHTML('beforeend', `<div class="flex-container alignItemsCenter">${serverUpdateText(st)}${st.how === 'restart' ? button('restart-server', 'fa-power-off', '重启酒馆并更新') : ''}</div>`);
+                }
             }
         } catch (error) {
             say(`更新失败：${esc(String(error.message).slice(0, 200))}。可以在「管理扩展」里更新。`);

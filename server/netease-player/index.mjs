@@ -17,6 +17,63 @@ const PLUGIN_VERSION = (() => {
     }
 })();
 
+// 这次启动的时间：前端点「重启」后据此判断酒馆是不是已经重新起来了
+const STARTED_AT = Date.now();
+
+// ---------- 自动更新：整个仓库用 Git 克隆在 plugins/ 下时，酒馆每次启动会自己 git pull ----------
+
+const REPO_ROOT = path.resolve(PLUGIN_DIR, '..', '..');
+
+function readCommit() {
+    try {
+        const gitDir = path.join(REPO_ROOT, '.git');
+        const head = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8').trim();
+        if (!head.startsWith('ref: ')) return head.slice(0, 7);
+        const ref = head.slice(5);
+        const loose = path.join(gitDir, ref);
+        if (fs.existsSync(loose)) return fs.readFileSync(loose, 'utf8').trim().slice(0, 7);
+        const packed = fs.readFileSync(path.join(gitDir, 'packed-refs'), 'utf8');
+        return (packed.split('\n').find(l => l.endsWith(` ${ref}`)) || '').slice(0, 7);
+    } catch {
+        return '';
+    }
+}
+
+/** 酒馆的 enableServerPluginsAutoUpdate（默认开）。环境变量优先，和酒馆读配置的顺序一致。 */
+function autoUpdateEnabled() {
+    const env = process.env.SILLYTAVERN_ENABLESERVERPLUGINSAUTOUPDATE;
+    if (env != null) return env !== 'false';
+    try {
+        const text = fs.readFileSync(path.join(process.cwd(), 'config.yaml'), 'utf8');
+        const m = /^enableServerPluginsAutoUpdate:\s*(\S+)/m.exec(text);
+        return !m || m[1] !== 'false';
+    } catch {
+        return true;
+    }
+}
+
+/**
+ * 是不是整个仓库克隆在 plugins/ 下：仓库根目录要有 .git，且根目录 package.json 的 main 指向本文件。
+ * 只看 .git 不够：手动安装时插件在 plugins/netease-player/，往上两级正好是酒馆自己的 Git 仓库。
+ */
+function isGitInstall() {
+    try {
+        if (!fs.existsSync(path.join(REPO_ROOT, '.git'))) return false;
+        const main = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).main;
+        return !!main && path.resolve(REPO_ROOT, main) === fileURLToPath(import.meta.url);
+    } catch {
+        return false;
+    }
+}
+
+function updateInfo(req) {
+    const git = isGitInstall();
+    const pm2 = process.env.pm_id != null;
+    const autoUpdate = autoUpdateEnabled();
+    const admin = !!req.user?.profile?.admin;
+    return { git, pm2, autoUpdate, admin, canRestart: git && pm2 && autoUpdate && admin, commit: git ? readCommit() : '', started: STARTED_AT };
+}
+
 export const info = {
     id: 'netease-player',
     name: 'NetEase Player',
@@ -199,7 +256,7 @@ export async function init(router) {
 
     route(router, '/status', async (req) => {
         const account = await fetchAccount(req);
-        return { pluginVersion: PLUGIN_VERSION, ...(account ? { loggedIn: true, ...account } : { loggedIn: false }) };
+        return { pluginVersion: PLUGIN_VERSION, update: updateInfo(req), ...(account ? { loggedIn: true, ...account } : { loggedIn: false }) };
     });
 
     route(router, '/qr/start', async (req) => {
@@ -223,6 +280,25 @@ export async function init(router) {
         }
         // 只返回状态码和提示，不返回 cookie
         return { status: code, message: result?.message || '' };
+    });
+
+    // 重启酒馆：pm2 会把它拉起来，启动时酒馆 git pull 本插件，于是服务端就更新了。
+    // 只给管理员；只在 Git 安装、pm2 运行、自动更新开着时可用（否则重启了也不会更新）
+    route(router, '/restart', async (req) => {
+        const u = updateInfo(req);
+        const refuse = (message) => {
+            const error = new Error(message);
+            error.code = 403;
+            return error;
+        };
+        if (!u.admin) throw refuse('只有管理员账号可以重启酒馆');
+        if (!u.git) throw refuse('服务端插件不是用 Git 装的，重启不会更新它。按 README「服务端改成自动更新」在服务器上执行一次');
+        if (!u.autoUpdate) throw refuse('config.yaml 里 enableServerPluginsAutoUpdate 是 false，重启不会更新插件');
+        if (!u.pm2) throw refuse('酒馆不是用 pm2 运行的，从这里重启后不会自己起来。请在服务器上手动重启酒馆');
+        console.log(`[netease-player] 管理员 ${userHandle(req)} 请求重启酒馆以更新服务端插件（当前 ${PLUGIN_VERSION}）`);
+        // 先把回复发出去再退出；SIGINT 走酒馆自己的正常关闭流程
+        setTimeout(() => process.kill(process.pid, 'SIGINT'), 500);
+        return { restarting: true, from: PLUGIN_VERSION, started: STARTED_AT };
     });
 
     route(router, '/logout', async (req) => {
