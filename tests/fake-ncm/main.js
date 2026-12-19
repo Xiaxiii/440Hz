@@ -9,6 +9,9 @@ const plVersion = () => { try { return Number(require('fs').readFileSync(process
 // 写大数字（比如 2000）可以模拟大歌单，用来测性能
 const plSongs = () => { const base = [song(11, 'A'), song(12, 'B'), song(13, 'C'), song(14, 'D'), song(15, 'E')]; return Array.from({ length: 2 + plVersion() }, (_, i) => base[i] || song(1000 + i, '测试歌曲 ' + i)); };
 module.exports = {
+  personal_fm: async () => ({ body: { data: [song(14, "漫游一"), song(14, "重复"), song(15, "漫游二")] } }),
+  simi_song: async () => ({ body: { songs: [song(15, "重复"), song(99, "相似歌曲")] } }),
+  playmode_intelligence_list: async q => ({ body: { data: String(q.pid) === "500" ? [{ songInfo: song(12, "心动一") }, { songInfo: song(11, "心动二") }] : [] } }),
   cloudsearch: async (q) => { rec('cloudsearch')(q); return { body: { code: 200, result: { songCount: 2, songs: [song(1, '晴天'), song(2, 'VIP歌', 1)] } } }; },
   login_qr_key: async (q) => { rec('login_qr_key')(q); return { body: { code: 200, data: { unikey: 'abc-123' } } }; },
   login_qr_create: async (q) => { rec('login_qr_create')(q); return { body: { code: 200, data: { qrurl: 'https://music.163.com/login?codekey=' + q.key, qrimg: 'data:image/png;base64,iVBORw0KGgo=' } } }; },

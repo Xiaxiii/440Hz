@@ -198,7 +198,7 @@ const FAKE_BALL = () => {
   await sleep(200);
   check(await page.$eval('#nep-float', e => getComputedStyle(e).visibility === 'hidden'), '播放胶囊收纳后隐去');
   await page.tap('#kfc-panel [data-act=back]');
-  await page.tap('#kfc-panel .kfc-cell[title="网易云"]');
+  await page.tap('#kfc-panel .kfc-cell[title="网易云（收纳）"]');
   await sleep(700);
   const card = await page.$eval('#nep-float', e => ({ vis: getComputedStyle(e).visibility, state: e.dataset.state }));
   check(card.vis === 'visible' && card.state === 'mid', `点收纳里的网易云，原地展开播放卡片: ${JSON.stringify(card)}`);

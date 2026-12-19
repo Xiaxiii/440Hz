@@ -33,6 +33,8 @@ let lastSrcSetAt = 0;
 let lastPrefetchAt = 0;
 let autoResumes = [];
 let history = [];
+const shuffled = new Set();
+let prefetchVersion = 0;
 let silentMode = false; // 「静音播放」：不放歌，只循环静音保持页面不被挂起
 let silentActive = false; // 静音播放是不是在放（unlock() 放的那段静音不算）
 const listeners = new Set();
@@ -56,7 +58,7 @@ export function getState() {
         duration: current && !isSilence() ? audio.duration : 0,
         trial: !!current?.info?.trial,
         silent: silentMode,
-        silentPlaying: silentMode && silentActive && isSilence() && !audio.paused,
+        silentPlaying: silentMode && silentActive && isSilence() && !audio.paused && !audio.error,
     };
 }
 
@@ -68,9 +70,51 @@ export function isSilentMode() {
     return silentMode;
 }
 
+// 静音没有生成时间窗口限制。限次退避，用户暂停、换源或系统要求手势时停止。
+let recoveryTimer = null;
+let recoveryTimes = [];
+let needsGesture = false;
+
+function silentError(error) {
+    if (!silentMode || !silentActive || userPaused || !isSilence() || !audio.paused) return;
+    log('静音保活中断', error?.message || error?.name || '播放中断');
+    if (error?.name === 'NotAllowedError') needsGesture = true;
+    recoverSilent();
+}
+
+function recoverSilent() {
+    if (!silentMode || !silentActive || userPaused || !isSilence() || (!audio.paused && !audio.error)) return;
+    const now = Date.now();
+    recoveryTimes = recoveryTimes.filter(t => now - t < 30000);
+    if (!settings.autoResume || needsGesture || recoveryTimes.length >= 3) {
+        clearTimeout(recoveryTimer);
+        recoveryTimer = null;
+        miniBar.set({ playing: false, needTap: true, note: '静音保活中断，点继续播放' });
+        emit();
+        return;
+    }
+    if (recoveryTimer) return;
+    recoveryTimer = setTimeout(() => {
+        recoveryTimer = null;
+        if (!silentMode || !silentActive || !settings.autoResume || userPaused || needsGesture
+            || !isSilence() || (!audio.paused && !audio.error)) return;
+        recoveryTimes.push(Date.now());
+        log('尝试恢复静音保活');
+        playSilence(silentError);
+    }, [800, 2000, 5000][recoveryTimes.length]);
+}
+
+function resetRecovery() {
+    clearTimeout(recoveryTimer);
+    recoveryTimer = null;
+    recoveryTimes = [];
+    needsGesture = false;
+}
+
 /** 开始静音播放：停掉正在放的歌（记住位置），改为循环播放静音。 */
 export function startSilent() {
-    unlock();
+    radioRequest++;
+    resetRecovery();
     userPaused = false;
     silentActive = true;
     if (!silentMode) {
@@ -81,10 +125,9 @@ export function startSilent() {
         store.set(KEYS.silent, true);
         log('静音播放', '开始');
     }
-    // 正在放歌时换成静音，浏览器会先发一次 pause，下面按换 src 忽略掉
-    if (!isSilence()) lastSrcSetAt = Date.now();
-    playSilence();
-    miniBar.set({ title: '静音播放', artist: '保持页面不被挂起', album: '', id: null, pic: '', playing: true, needTap: false, note: '' });
+    if (isUnlocked()) playSilence(silentError);
+    else unlock(silentError);
+    miniBar.set({ title: '静音播放', artist: '静音保活', album: '', id: null, pic: '', playing: !audio.paused, needTap: false, note: '' });
     updateMetadata();
     if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
     emit();
@@ -109,6 +152,7 @@ export function stopSilent() {
 }
 
 function leaveSilent() {
+    resetRecovery();
     silentMode = false;
     silentActive = false;
     store.remove(KEYS.silent);
@@ -117,6 +161,7 @@ function leaveSilent() {
 /** 用一组歌替换队列并从 startIndex 开始播放。 */
 export function playTracks(tracks, start = 0, source = null) {
     unlock();
+    shuffled.clear();
     state.queue = tracks.slice();
     state.source = source;
     history = [];
@@ -174,6 +219,7 @@ export function playIndex(i) {
     unlock();
     if (i < 0 || i >= state.queue.length) return;
     if (state.index >= 0) history.push(state.index);
+    if (history.length > 100) history.shift();
     startIndex(i, { reason: '点播' });
 }
 
@@ -186,10 +232,11 @@ export function toggle() {
 }
 
 export function pause() {
+    radioRequest++;
+    resetRecovery();
     userPaused = true;
     silentActive = false;
     if (audio && !audio.paused) audio.pause();
-    if (isSilence()) audio.pause();
     savePosition(true);
     miniBar.set({ playing: false });
     if (silentMode && 'mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
@@ -204,6 +251,7 @@ export function resume() {
     unlock();
     userPaused = false;
     if (!state.queue.length) {
+        if (isSilence()) audio.pause();
         miniBar.set({ needTap: false, note: '队列是空的，先去点首歌' });
         return;
     }
@@ -215,13 +263,88 @@ export function resume() {
     startIndex(i, { startAt: savedPosition, reason: '继续播放' });
 }
 
+let radioRequest = 0;
+let refill = null;
+
+async function radioBatch(src, queue) {
+    const { tracks } = await api('radio', {
+        kind: src.kind, pid: src.pid, id: queue.at(-1)?.id,
+        exclude: queue.slice(-200).map(t => t.id),
+    });
+    return tracks;
+}
+
+/** 首批成功后才替换队列。等待期间用户换歌、暂停或关闭时作废。 */
+export async function startRadio(kind, pid) {
+    const request = ++radioRequest;
+    const token = playToken;
+    const src = { type: 'radio', kind, pid, name: kind === 'heart' ? '心动模式' : '漫游模式' };
+    const unlocking = !isUnlocked();
+    unlock();
+    try {
+        const tracks = await radioBatch(src, []);
+        if (request !== radioRequest || token !== playToken) return;
+        if (!tracks.length) throw new Error('暂时没有推荐歌曲，请稍后再试');
+        state.mode = 'loop';
+        playTracks(tracks, 0, src);
+    } catch (error) {
+        if (request !== radioRequest || token !== playToken) return;
+        if (unlocking && isSilence()) audio.pause();
+        throw error;
+    }
+}
+
+function refillRadio(src) {
+    if (refill?.src === src) return refill.promise;
+    const promise = radioBatch(src, state.queue).then(tracks => {
+        if (state.source !== src) return;
+        const seen = new Set(state.queue.map(t => String(t.id)));
+        const fresh = tracks.filter(t => !seen.has(String(t.id)));
+        if (!fresh.length) throw new Error('暂时没有新歌');
+        // 只裁剪已经播放过的部分，保持当前歌曲和历史索引一致。
+        const drop = Math.min(state.index, Math.max(0, state.queue.length + fresh.length - 200));
+        state.queue = state.queue.slice(drop).concat(fresh);
+        state.index -= drop;
+        history = history.filter(i => i >= drop).map(i => i - drop);
+        resetPrefetch();
+        saveQueue();
+        savePosition(true);
+        emit();
+    }).catch(error => {
+        if (state.source === src) log('推荐续播失败', error.message);
+        return error.message;
+    }).finally(() => {
+        if (refill?.src === src) refill = null;
+    });
+    refill = { src, promise };
+    return promise;
+}
+
+async function advance(reason) {
+    const src = state.source;
+    if (src?.type === 'radio' && state.index === state.queue.length - 1) {
+        const token = playToken;
+        const error = await refillRadio(src);
+        if (token !== playToken || state.source !== src || userPaused) return;
+        if (state.index === state.queue.length - 1) {
+            pause();
+            const note = `${error || '没有新歌'}，点下一首重试`;
+            miniBar.set({ note });
+            globalThis.toastr?.warning(note);
+            return;
+        }
+    }
+    const to = consumePlannedNext() ?? computeNext(state.index);
+    if (state.index >= 0) history.push(state.index);
+    if (history.length > 100) history.shift();
+    startIndex(to, { reason });
+}
+
 export function next() {
     unlock();
     userPaused = false;
     if (!state.queue.length) return;
-    const to = consumePlannedNext() ?? computeNext(state.index);
-    if (state.index >= 0) history.push(state.index);
-    startIndex(to, { reason: '下一首' });
+    return advance('下一首');
 }
 
 /** 上一首；restart 为真时（默认，按键行为）放过 5 秒的先回到本首开头，滑动切歌时传 false。 */
@@ -245,7 +368,11 @@ export function seek(seconds) {
 
 export function setMode(mode) {
     if (!['loop', 'one', 'shuffle'].includes(mode)) return;
+    radioRequest++;
+    if (state.source?.type === 'radio') state.source = null;
+    shuffled.clear();
     state.mode = mode;
+    if (mode === 'shuffle' && state.queue[state.index]) shuffled.add(state.queue[state.index].id);
     if (audio && current && !isSilence()) audio.loop = mode === 'one';
     resetPrefetch();
     saveQueue();
@@ -265,6 +392,8 @@ export function stopAndClear() {
     }
     current = null;
     leaveSilent();
+    history = [];
+    shuffled.clear();
     state.queue = [];
     state.index = -1;
     state.source = null;
@@ -294,6 +423,10 @@ async function startIndex(i, { startAt = 0, reason = '' } = {}) {
     if (silentMode) leaveSilent();
     userPaused = false;
     state.index = i;
+    if (state.mode === 'shuffle') {
+        if (shuffled.has(track.id) && state.queue.every(t => shuffled.has(t.id))) shuffled.clear();
+        shuffled.add(track.id);
+    }
     savedPosition = startAt;
     retriedCurrent = false;
     current = null;
@@ -366,7 +499,9 @@ function skipBroken(i, track, info) {
         emit();
         return;
     }
-    const to = computeNext(i, { skipping: true });
+    if (userPaused) return;
+    if (state.source?.type === 'radio') return void advance('跳过后');
+    const to = computeNext(i);
     history.push(i);
     startIndex(to, { reason: '跳过后' });
 }
@@ -388,19 +523,24 @@ function takePrefetched(i, id) {
 }
 
 function resetPrefetch() {
+    prefetchVersion++;
     prefetched = null;
     plannedNext = null;
 }
 
-function computeNext(from, { skipping = false } = {}) {
+function computeNext(from) {
     const n = state.queue.length;
     if (n <= 1) return 0;
     if (state.mode === 'shuffle') {
-        let to = from;
-        while (to === from) to = Math.floor(Math.random() * n);
-        return to;
+        const available = [];
+        for (let i = 0; i < n; i++) {
+            if (i !== from && !shuffled.has(state.queue[i].id)) available.push(i);
+        }
+        if (available.length) return available[Math.floor(Math.random() * available.length)];
+        // 预取不能提前清空已播记录，在下一轮真正开始时再清空。
+        return (from + 1 + Math.floor(Math.random() * (n - 1))) % n;
     }
-    if (state.mode === 'one' && !skipping) return from;
+    // 单曲循环由 audio.loop 负责，手动下一首仍向前走。
     return (from + 1) % n;
 }
 
@@ -410,17 +550,26 @@ function consumePlannedNext() {
     return p && p.from === state.index && p.to < state.queue.length ? p.to : null;
 }
 
+let prefetchTimer;
 function schedulePrefetch() {
-    setTimeout(() => prefetch().catch(() => { }), 1500);
+    clearTimeout(prefetchTimer);
+    prefetchTimer = setTimeout(() => prefetch().catch(() => { }), 1500);
 }
 
 /** 当前曲目开始后预取下一首的地址；遇到放不了的往后再找几首。 */
 async function prefetch() {
-    if (!current || prefetching) return;
+    if (!current || userPaused || prefetching) return;
     lastPrefetchAt = Date.now();
-    maybeLoadMore();
-    if (state.mode === 'one' || state.queue.length < 2) return;
+    if (state.source?.type === 'radio') {
+        const before = playToken;
+        if (state.queue.length - state.index <= 4) await refillRadio(state.source);
+        if (playToken !== before || state.index >= state.queue.length - 1) return;
+    } else {
+        maybeLoadMore();
+    }
+    if (prefetching || state.mode === 'one' || state.queue.length < 2) return;
     prefetching = true;
+    const version = prefetchVersion;
     const token = playToken;
     try {
         let from = state.index;
@@ -435,15 +584,17 @@ async function prefetch() {
             } catch {
                 return;
             }
-            if (token !== playToken) return;
+            if (token !== playToken || version !== prefetchVersion) return;
             if (info.url && !(info.trial && settings.skipTrial)) {
                 plannedNext = { from: state.index, to };
                 prefetched = { index: to, id: track.id, info, at: Date.now() };
                 return;
             }
             log('预取时跳过', `${track.name}：${info.url ? '只有试听片段' : '取不到地址'}`);
+            if (state.source?.type === 'radio' && to === state.queue.length - 1) return;
+            if (state.mode === 'shuffle') shuffled.add(track.id);
             from = to;
-            to = computeNext(from, { skipping: true });
+            to = computeNext(from);
             if (to === state.index) return;
         }
     } finally {
@@ -486,7 +637,9 @@ function bindAudio() {
 
     audio.addEventListener('playing', () => {
         if (silentMode && isSilence()) {
-            miniBar.set({ playing: true, needTap: false });
+            if (userPaused) return void audio.pause();
+            if (!silentActive) return;
+            miniBar.set({ playing: true, needTap: false, note: '' });
             if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
             emit();
             return;
@@ -503,12 +656,12 @@ function bindAudio() {
 
     audio.addEventListener('pause', () => {
         if (silentMode && isSilence()) {
-            if (Date.now() - lastSrcSetAt < 1000) return;
+            if (!audio.paused) return;
             miniBar.set({ playing: false });
             emit();
             if (!userPaused) {
                 log('暂停', '静音播放被系统或其他声音打断');
-                maybeAutoResume();
+                recoverSilent();
             }
             return;
         }
@@ -524,12 +677,11 @@ function bindAudio() {
     });
 
     audio.addEventListener('ended', () => {
+        if (silentMode) return void recoverSilent();
         if (isSilence() || !current) return;
         log('播完', current.track.name);
-        const to = consumePlannedNext() ?? computeNext(state.index);
-        history.push(state.index);
-        if (history.length > 100) history.shift();
-        startIndex(to, { reason: '自动' });
+        if (state.mode === 'one') startIndex(state.index, { reason: '单曲循环' });
+        else advance('自动');
     });
 
     audio.addEventListener('timeupdate', () => {
@@ -544,6 +696,7 @@ function bindAudio() {
     });
 
     audio.addEventListener('error', () => {
+        if (silentMode) return void recoverSilent();
         if (isSilence() || !current) return;
         const track = current.track;
         const position = audio.currentTime || 0;
@@ -555,14 +708,14 @@ function bindAudio() {
             playSilence();
             fetchUrl(track).then((info) => {
                 if (token !== playToken) return;
-                if (!info.url) {
+                if (!info.url || (info.trial && settings.skipTrial)) {
                     skipBroken(state.index, track, info);
                     return;
                 }
                 current = { track, info };
                 pendingSeek = position;
                 setSource(info.url);
-                audio.play().catch(onPlayRejected);
+                if (!userPaused) audio.play().catch(onPlayRejected);
             }).catch((error) => {
                 if (token === playToken) skipBroken(state.index, track, { url: null, error: error.message });
             });
@@ -581,7 +734,7 @@ function maybeAutoResume() {
     autoResumes.push(now);
     setTimeout(() => {
         if (!audio.paused || userPaused) return;
-        if (silentMode ? isSilence() : (current && !isSilence())) {
+        if (!silentMode && current && !isSilence()) {
             log('自动恢复播放');
             audio.play().catch(onPlayRejected);
         }
@@ -722,14 +875,19 @@ export function init() {
     initialized = true;
     audio = getAudio();
     restore();
+    if (state.mode === 'shuffle' && state.queue[state.index]) shuffled.add(state.queue[state.index].id);
     bindAudio();
     bindMediaSession();
     gen.listeners.add(() => updateMetadata(current?.track));
     silentMode = !!store.get(KEYS.silent);
     const persist = () => savePosition(true);
     window.addEventListener('pagehide', persist);
+    window.addEventListener('pageshow', recoverSilent);
+    document.addEventListener('resume', recoverSilent);
+    document.addEventListener('freeze', persist);
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') persist();
+        else recoverSilent();
     });
     if (silentMode && !isUnlocked()) {
         miniBar.set({ title: '静音播放', artist: '', album: '', id: null, pic: '', needTap: true });

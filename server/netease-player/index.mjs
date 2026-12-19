@@ -367,6 +367,43 @@ export async function init(router) {
     });
 
     // ---------- 首页：每日推荐、推荐歌单、排行榜 ----------
+    // 每次取新一批，不缓存。私人 FM 可能连续返回同一组，用尾曲的相似歌曲补充。
+    route(router, '/radio', async (req, body) => {
+        if (!readCookie(req)) throw needLogin();
+        const ctx = ctxOf(req);
+        const seen = new Set(Array.isArray(body.exclude) ? body.exclude.slice(-200).map(toId) : []);
+        const tracks = [];
+        function append(songs) {
+            for (const song of songs || []) {
+                if (!song?.id || seen.has(String(song.id)) || song.privilege?.st < 0) continue;
+                seen.add(String(song.id));
+                tracks.push(mapTrack(song));
+            }
+        }
+        let id = body.id ? toId(body.id) : null;
+        if (body.kind === 'heart') {
+            const pid = toId(body.pid);
+            if (!id) {
+                const page = await callNcm('playlist_track_all', { id: pid, limit: 20, offset: 0 }, ctx);
+                const songs = page.songs || [];
+                if (!songs.length) throw badRequest('先在「我喜欢的音乐」里收藏几首歌');
+                id = songs[Math.floor(Math.random() * songs.length)].id;
+            }
+            const result = await callNcm('playmode_intelligence_list', { id, pid, count: 20 }, ctx);
+            append(result.data?.map(item => item.songInfo));
+        } else if (body.kind === 'roam') {
+            const result = await callNcm('personal_fm', {}, ctx);
+            append(result.data);
+        } else {
+            throw badRequest('未知推荐模式');
+        }
+        if (!tracks.length && id) {
+            const result = await callNcm('simi_song', { id, limit: 20 }, ctx);
+            append(result.songs);
+        }
+        return { tracks: tracks.slice(0, 20) };
+    });
+
 
     // 每日推荐（需要登录）。网易云每天 6 点（北京时间）换一批，缓存按这个日期分开
     route(router, '/home/daily', async (req) => {

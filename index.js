@@ -100,6 +100,7 @@ export async function api(path, body = {}) {
     } catch (error) {
         throw new Error(`连不上酒馆服务器：${error?.message || error}`);
     }
+    if (res.status === 404 && path === 'radio') throw new Error('请将服务端插件更新到 0.8.0 或更高版本并重启酒馆');
     if (res.status === 404) throw new Error('服务端插件没有加载（404），请检查安装');
     if (res.status === 403 || res.status === 401) throw new Error('酒馆登录已失效，请刷新页面');
     if (!res.ok) throw new Error(`请求失败（HTTP ${res.status}）`);
@@ -130,11 +131,11 @@ export function getAudio() {
     return audio;
 }
 
-// 1 秒的静音 WAV，在本地生成，不用请求文件
+// 30 秒的静音 WAV，在本地生成，不用请求文件
 function getSilenceUrl() {
     if (!silenceUrl) {
         const rate = 8000;
-        const n = rate;
+        const n = rate * 30;
         const buf = new ArrayBuffer(44 + n);
         const v = new DataView(buf);
         const w = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
@@ -153,23 +154,23 @@ export function isSilence() {
 }
 
 /** 播放静音：切歌取地址的空档里、或者开着「静音播放」时，保持页面不被挂起。 */
-export function playSilence() {
+export function playSilence(onError = () => {}) {
     const a = getAudio();
-    if (isSilence() && !a.paused) return;
+    if (isSilence() && !a.paused && !a.error) return;
     a.dataset.silent = '1';
     a.loop = true;
-    a.src = getSilenceUrl();
-    a.play().catch(() => { });
+    if (a.src !== getSilenceUrl() || a.error) a.src = getSilenceUrl();
+    a.play().catch(onError);
 }
 
 /**
  * 必须在用户点击的同步流程里调用：iOS 只允许用户手势触发第一次播放，
  * 之后同一个元素换 src 再 play() 就不用手势了。
  */
-export function unlock() {
+export function unlock(onError) {
     if (unlocked) return;
     unlocked = true;
-    playSilence();
+    playSilence(onError);
 }
 
 export function isUnlocked() {
@@ -1751,7 +1752,7 @@ function restoreMiniBar() {
 // ---------- 页面为什么重新加载 ----------
 // 正常离开（手动刷新、关标签页、跳走）浏览器会发 pagehide，这时记下「正常关闭」；
 // 页面被 iOS 结束（多半是内存不够）时什么事件都来不及发。所以下次加载时，没有「正常关闭」记录的，
-// 就是被系统结束的。页面开着时每分钟记一次心跳，用来估计是什么时候被结束的。
+// 也可能是崩溃或多个标签页交替写入。页面开着时每分钟记一次心跳，用来估计是什么时候被结束的。
 
 const LIFE_BEAT = 60000;
 
@@ -1770,12 +1771,11 @@ function loadReason(prev) {
     } catch {
         // 老浏览器没有这个接口
     }
-    if (!prev) return '首次记录（还没有上一次的数据）';
-    if (prev.closed) return nav === 'reload' ? '正常：手动刷新' : '正常：重新打开';
-    const when = `大约${minutesAgo(prev.beat).replace(/^(\d)/, ' $1')}`;
-    if (!prev.hidden) return `⚠ 上次被系统结束（${when}，当时页面开着）。多半是手机内存不够`;
-    const away = Math.max(0, Math.round(((prev.beat || 0) - (prev.hiddenAt || 0)) / 60000));
-    return `⚠ 上次被系统结束（${when}，当时已离开页面约 ${away} 分钟）。多半是内存不够被回收，或在后台划掉了 Safari`;
+    if (document.wasDiscarded) return '浏览器回收了标签页，现已重新加载';
+    const kind = { reload: '页面刷新', back_forward: '前进或后退', navigate: '打开页面' }[nav] || '页面加载';
+    if (!prev || prev.closed) return kind;
+    const when = minutesAgo(prev.beat);
+    return `${kind} · 上次未记录正常离开（${when}，${prev.hidden ? '后台' : '前台'}），原因未知`;
 }
 
 /** 最近 5 次页面加载的原因，单独保存：事件日志只留 10 条，来回切换几次就会把它挤掉。 */
@@ -1790,7 +1790,7 @@ export function clearLoads() {
 function trackLife() {
     const prev = store.get(KEYS.life);
     const reason = loadReason(prev);
-    store.set(KEYS.loads, [...getLoads(), { t: Date.now(), reason, killed: !!prev && !prev.closed }].slice(-5));
+    store.set(KEYS.loads, [...getLoads(), { t: Date.now(), reason, killed: !!document.wasDiscarded || (!!prev && !prev.closed) }].slice(-5));
     const life = { start: Date.now(), beat: Date.now(), hidden: document.hidden, hiddenAt: document.hidden ? Date.now() : 0, closed: false };
     const save = () => store.set(KEYS.life, life);
     save();
@@ -1799,12 +1799,21 @@ function trackLife() {
         save();
     }, LIFE_BEAT);
     document.addEventListener('visibilitychange', () => {
+        if (document.hidden) flushLog();
         life.hidden = document.hidden;
         life.hiddenAt = document.hidden ? Date.now() : 0;
         life.beat = Date.now();
         save();
     });
+    const flushLog = () => {
+        if (!logSaveTimer) return;
+        clearTimeout(logSaveTimer);
+        logSaveTimer = null;
+        store.set(KEYS.log, logEntries);
+    };
+    document.addEventListener('freeze', flushLog);
     window.addEventListener('pagehide', () => {
+        flushLog();
         life.closed = true;
         save();
     });

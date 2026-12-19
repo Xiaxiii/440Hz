@@ -23,7 +23,7 @@ function pack(dir, files) {
     const gz = execFileSync('gzip', ['-9n'], { input: tar });
     const sha = crypto.createHash('sha256').update(gz).digest('hex');
     const lines = gz.toString('base64').match(/.{1,76}/g);
-    const perChunk = Math.floor(CHUNK / 77);
+    const perChunk = Math.floor((CHUNK - 300) / 77);
     const chunks = [];
     for (let i = 0; i < lines.length; i += perChunk) {
         const text = lines.slice(i, i + perChunk).join('\n') + '\n';
@@ -37,27 +37,29 @@ function chunkSteps(name, label, dest, packed, files) {
     const n = packed.chunks.length;
     const part = (i) => `/tmp/nep/${name}.${i + 1}`;
     const NAME = name.toUpperCase();
-    return packed.chunks.map((c, i) => {
+    const parts = packed.chunks.map((c, i) => {
         const lines = [
             `mkdir -p /tmp/nep && cat > ${part(i)} <<'NEP_EOF'`,
             c.text + 'NEP_EOF',
             `echo "${c.sha}  ${part(i)}" | sha256sum -c --quiet >/dev/null 2>&1 && echo "${name} ${i + 1}/${n} OK" || echo "${name} ${i + 1}/${n} FAIL: paste this block again"`,
         ];
-        if (i === n - 1) {
-            const sums = packed.chunks.map((cc, j) => `${cc.sha}  ${part(j)}`).join('\\n');
-            lines.push(
-                `if printf '${sums}\\n' | sha256sum -c --quiet >/dev/null 2>&1; then cat ${packed.chunks.map((_, j) => part(j)).join(' ')} | base64 -d > /tmp/nep/${name}.tgz && echo "${packed.sha}  /tmp/nep/${name}.tgz" | sha256sum -c --quiet >/dev/null && mkdir -p ${dest} && tar xzf /tmp/nep/${name}.tgz -C ${dest} && ls ${files.map(f => `${dest}/${f}`).join(' ')} >/dev/null && rm -f /tmp/nep/${name}.* && echo "${NAME} OK" || echo "${NAME} FAIL: unpack error"; else printf '${sums}\\n' | sha256sum -c 2>/dev/null | grep -v ': OK$' | sed 's#^#  bad or missing: #'; echo "${NAME} NOT READY: re-paste the parts listed above, then this block"; fi`,
-            );
-        }
         return {
             id: `${name}${i + 1}`,
             title: `${label}（第 ${i + 1}/${n} 段）`,
-            note: i === n - 1
-                ? `最后应看到 ${name} ${i + 1}/${n} OK 和 ${NAME} OK。如果列出某段 bad or missing，把那一段重新粘贴，再粘贴这一段。`
-                : `应看到 ${name} ${i + 1}/${n} OK。看到 FAIL 就把这一段重新复制粘贴。`,
+            note: `应看到 ${name} ${i + 1}/${n} OK。看到 FAIL 就把这一段重新复制粘贴。`,
             cmd: lines.join('\n'),
         };
     });
+    // 单独粘贴解包命令，避免末段叠加校验清单后被终端截断。
+    const sums = packed.chunks.map((cc, j) => `${cc.sha}  ${part(j)}`).join('\\n');
+    parts.push({
+        id: `${name}-unpack`,
+        title: `${label}（校验并解包）`,
+        note: `应看到 ${NAME} OK。如果提示文件缺失或校验失败，重新粘贴对应分段，再粘贴这一段。`,
+        cmd: `if printf '${sums}\\n' | sha256sum -c --quiet; then cat ${packed.chunks.map((_, j) => part(j)).join(' ')} | base64 -d > /tmp/nep/${name}.tgz && echo "${packed.sha}  /tmp/nep/${name}.tgz" | sha256sum -c --quiet >/dev/null && mkdir -p ${dest} && tar xzf /tmp/nep/${name}.tgz -C ${dest} && ls ${files.map(f => `${dest}/${f}`).join(' ')} >/dev/null && rm -f /tmp/nep/${name}.* && echo "${NAME} OK" || echo "${NAME} FAIL: unpack error"; else echo "${NAME} NOT READY: re-paste the parts listed above, then this block"; fi`,
+    });
+    if (parts.some(step => step.cmd.length > CHUNK)) throw new Error(`${name} 安装命令过长`);
+    return parts;
 }
 
 const SERVER_FILES = ['package.json', 'index.mjs', 'lib.mjs', 'selftest.mjs'];

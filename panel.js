@@ -185,7 +185,8 @@ background:linear-gradient(180deg,rgba(12,12,16,.28),rgba(12,12,16,.42) 45%,rgba
 --nep-raise-2:rgba(255,255,255,.16);--nep-raise-3:rgba(255,255,255,.24);--nep-accent:#ff5c52;--nep-busy:#ff9f0a;--nep-ok:#30d158;color:var(--nep-ink)}
 #nep-panel[data-view=now] .nep-top h1{text-align:center;font-size:14px;font-weight:500;color:var(--nep-ink-2)}
 #nep-panel[data-view=now] .nep-body{padding-bottom:10px}
-#nep-panel .nep-top .nep-silent.nep-on{color:var(--nep-accent)}
+#nep-panel .nep-top .nep-silent{flex:none;display:flex;align-items:center;gap:5px;border-radius:18px;padding:0 10px;height:36px;font-size:13px;background:var(--nep-raise)}
+#nep-panel .nep-top .nep-silent.nep-on{background:var(--nep-accent);color:white}
 .nep-np{display:flex;flex-direction:column;min-height:100%;padding:0 6px}
 .nep-np-stage{position:relative;flex:1 1 auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;
 min-height:0;padding:6px 0 12px;touch-action:pan-y;user-select:none;-webkit-user-select:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
@@ -522,7 +523,7 @@ function build() {
             <h1></h1>
             <button type="button" class="nep-icon" data-nav="search" aria-label="搜索"><i class="fa-solid fa-magnifying-glass"></i></button>
             <button type="button" class="nep-icon nep-avatar" data-nav="settings" aria-label="账号与设置"><i class="fa-solid fa-circle-user"></i></button>
-            <button type="button" class="nep-icon nep-silent" hidden aria-label="静音播放"><i class="fa-solid fa-volume-xmark"></i></button>
+            <button type="button" class="nep-silent" aria-label="静音保活"><i class="fa-solid fa-volume-xmark"></i><span>保活</span></button>
             <button type="button" class="nep-icon nep-close" aria-label="收起播放器"><i class="fa-solid fa-xmark"></i></button>
         </div>
         <div class="nep-body"></div>
@@ -566,7 +567,7 @@ function build() {
         if (nav) go(nav.dataset.nav);
     });
     top.querySelector('.nep-silent').addEventListener('click', () => {
-        if (engine.isSilentMode()) engine.stopSilent();
+        if (engine.getState().silentPlaying) engine.stopSilent();
         else engine.startSilent();
     });
     likes.listeners.add(afterLikeChange);
@@ -732,7 +733,6 @@ function renderTop() {
     top.dataset.view = v;
     // 「正在播放」的顶栏只留返回、静音键和收起
     root.querySelector('.nep-np-bg').hidden = v !== 'now';
-    top.querySelector('.nep-silent').hidden = v !== 'now';
     const canBack = state.stack.length > 1;
     top.classList.toggle('nep-has-back', canBack);
     top.querySelector('.nep-back').hidden = !canBack;
@@ -915,7 +915,11 @@ function renderMineSection() {
             sub: `<span class="nep-mine-sub">${p.liked ? '<i class="fa-solid fa-heart nep-heart" aria-hidden="true"></i>' : ''}${p.count} 首${p.liked || p.mine ? '' : ' · 收藏'}</span>`,
         })).join('');
     }
-    return pane('mine', `${dailyRow()}${head}${rows}`);
+    const radio = loggedIn() ? `<div class="nep-actions">
+        <button type="button" class="nep-btn nep-btn-soft" data-act="heart" ${state.busyPlay ? 'disabled' : ''}><i class="fa-solid fa-heart-pulse"></i>${state.busyPlay === 'heart' ? '加载中…' : '心动模式'}</button>
+        <button type="button" class="nep-btn nep-btn-soft" data-act="roam" ${state.busyPlay ? 'disabled' : ''}><i class="fa-solid fa-compass"></i>${state.busyPlay === 'roam' ? '加载中…' : '漫游模式'}</button>
+    </div>` : '';
+    return pane('mine', `${radio}${dailyRow()}${head}${rows}`);
 }
 
 // ---------- 歌单页 ----------
@@ -1006,6 +1010,11 @@ function renderSearch() {
 // ---------- 播放队列 ----------
 
 const MODES = { loop: ['fa-repeat', '列表循环'], shuffle: ['fa-shuffle', '随机播放'], one: ['fa-1', '单曲循环'] };
+function modeDisplay(s) {
+    if (s.source?.type !== 'radio') return MODES[s.mode];
+    return s.source.kind === 'heart' ? ['fa-heart-pulse', '心动模式'] : ['fa-compass', '漫游模式'];
+}
+
 let queueView = null; // { ref, len, start }：当前画出来的是哪一份队列、从第几首开始
 
 function renderQueue() {
@@ -1013,7 +1022,7 @@ function renderQueue() {
     const start = Math.max(0, s.index - 30);
     queueView = { ref: s.queue, len: s.queue.length, start };
     if (!s.queue.length) return '<div class="nep-hint">队列是空的。去首页挑一个歌单，或者搜一首歌。</div>';
-    const [icon, label] = MODES[s.mode];
+    const [icon, label] = modeDisplay(s);
     let html = `<div class="nep-sec-head"><h2>${s.queue.length} 首</h2>
         <button type="button" class="nep-btn nep-btn-sm" data-act="mode"><i class="fa-solid ${icon}"></i>${label}</button></div>`;
     if (s.source?.hasMore) html += '<div class="nep-hint">歌单剩下的歌会在快放完时自动接上。</div>';
@@ -1033,7 +1042,7 @@ function syncQueueView() {
         row.classList.toggle('nep-current', Number(row.dataset.i) === s.index);
     }
     const mode = body.querySelector('[data-act=mode]');
-    if (mode) mode.innerHTML = `<i class="fa-solid ${MODES[s.mode][0]}"></i>${MODES[s.mode][1]}`;
+    if (mode) mode.innerHTML = `<i class="fa-solid ${modeDisplay(s)[0]}"></i>${modeDisplay(s)[1]}`;
 }
 
 // ---------- 正在播放 ----------
@@ -1090,8 +1099,13 @@ function renderNow() {
     const s = engine.getState();
     const t = s.silent ? null : s.track;
     const playing = s.playing || s.silentPlaying;
+    const silent = top.querySelector('.nep-silent');
+    silent.classList.toggle('nep-on', s.silentPlaying);
+    silent.querySelector('span').textContent = s.silentPlaying ? '结束保活' : s.silent ? '恢复保活' : '静音保活';
+    silent.setAttribute('aria-label', silent.textContent);
+    silent.setAttribute('aria-pressed', String(s.silentPlaying));
     const title = s.silent ? '静音播放' : (t ? t.name : '还没有播放');
-    const subText = gen.label || (s.silent ? '保持页面不被挂起' : (t ? `${t.ar}${s.trial ? '（试听片段）' : ''}` : ''));
+    const subText = gen.label || (s.silent ? (s.silentPlaying ? '静音保活中' : '保活已中断，点恢复保活') : (t ? `${t.ar}${s.trial ? '（试听片段）' : ''}` : ''));
     const tone = genTone();
 
     // 底部常驻条：有歌或在静音播放时显示；「正在播放」页里不重复显示
@@ -1126,12 +1140,9 @@ function renderNow() {
         like.setAttribute('aria-label', liked ? '取消红心' : '红心');
         like.disabled = !t;
         np.querySelector('[data-act=collect-current]').disabled = !t;
-        const silent = top.querySelector('.nep-silent');
-        silent.classList.toggle('nep-on', s.silent);
-        silent.setAttribute('aria-label', s.silent ? '结束静音播放' : '静音播放');
         const mode = np.querySelector('.nep-mode');
-        mode.innerHTML = `<i class="fa-solid ${MODES[s.mode][0]}"></i>`;
-        mode.setAttribute('aria-label', `播放模式：${MODES[s.mode][1]}`);
+        mode.innerHTML = `<i class="fa-solid ${modeDisplay(s)[0]}"></i>`;
+        mode.setAttribute('aria-label', `播放模式：${modeDisplay(s)[1]}`);
         loadLyric(t, s);
         applyFace(np, t);
     }
@@ -1823,8 +1834,8 @@ function renderSettings() {
         <div class="nep-group-title">播放</div>
         <div class="nep-group">
             <label class="nep-set"><span>跳过只有试听片段的歌</span><input type="checkbox" class="nep-switch" data-setting="skipTrial" ${settings.skipTrial ? 'checked' : ''}></label>
-            <label class="nep-set"><span>提示音打断音乐后自动接着放</span><input type="checkbox" class="nep-switch" data-setting="autoResume" ${settings.autoResume ? 'checked' : ''}></label>
-            <div class="nep-hint">不想听歌时，在「正在播放」里点静音键：不出声，照样保持页面不被挂起，锁屏照样显示生成状态。</div>
+            <label class="nep-set"><span>音乐或静音保活被打断后尝试恢复</span><input type="checkbox" class="nep-switch" data-setting="autoResume" ${settings.autoResume ? 'checked' : ''}></label>
+            <div class="nep-hint">顶栏「静音保活」会暂停音乐、循环播放无声片段。系统仍可能挂起或回收页面。中断时可点「恢复保活」。</div>
         </div>
 
         <div class="nep-group-title">锁屏生成状态</div>
@@ -1835,7 +1846,7 @@ function renderSettings() {
 
         <div class="nep-group-title">诊断</div>
         <div class="nep-group">
-            <div class="nep-hint">最近 ${loads.length} 次页面加载${killed ? `，其中 ${killed} 次是上次被系统结束后重新打开的（多半是手机内存不够）` : ''}。最新在上。</div>
+            <div class="nep-hint">最近 ${loads.length} 次页面加载${killed ? `，其中 ${killed} 次未记录正常离开或标签页被回收` : ''}。最新在上。</div>
             <div class="nep-log">${esc(loadText || '（空）')}</div>
             <div class="nep-hint">Media Session ${ms}。${serverLine ? `${serverLine}。` : ''}事件日志保留最近 10 条，最新在上。</div>
             <div class="nep-log">${esc(log || '（空）')}</div>
@@ -2189,6 +2200,7 @@ function onChange(e) {
 }
 
 function cycleMode() {
+    if (engine.getState().source?.type === 'radio') return engine.setMode('loop');
     const order = ['loop', 'shuffle', 'one'];
     engine.setMode(order[(order.indexOf(engine.getState().mode) + 1) % order.length]);
 }
@@ -2230,6 +2242,19 @@ function onClick(e) {
             return void closeSheet();
 
         // 首页
+        case 'heart':
+        case 'roam': {
+            if (state.busyPlay) return;
+            const liked = state.playlists?.find(p => p.liked);
+            if (act === 'heart' && !liked) return void toast('warning', '请先加载「我喜欢的音乐」歌单');
+            state.busyPlay = act;
+            updateHome('mine');
+            engine.startRadio(act, liked?.id).catch(error => toast('error', error.message)).finally(() => {
+                state.busyPlay = '';
+                updateHome('mine');
+            });
+            return;
+        }
         case 'open-daily': return void openPlaylist('daily', { id: 'daily', name: '每日推荐', count: state.home.daily?.length || 0 }, state.home.daily || []);
         case 'play-daily':
             e.stopPropagation();
@@ -2273,7 +2298,7 @@ function onClick(e) {
         case 'shuffle-all': {
             const pl = state.playlist;
             if (!pl?.tracks.length) return;
-            engine.setMode(act === 'shuffle-all' ? 'shuffle' : (engine.getState().mode === 'shuffle' ? 'loop' : engine.getState().mode));
+            engine.setMode(act === 'shuffle-all' ? 'shuffle' : 'loop');
             const start = act === 'shuffle-all' ? Math.floor(Math.random() * pl.tracks.length) : 0;
             engine.playTracks(pl.tracks, start, playlistSource(pl));
             return;

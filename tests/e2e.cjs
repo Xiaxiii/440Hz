@@ -64,6 +64,21 @@ const check = (cond, msg) => { console.log(`${cond ? 'PASS' : 'FAIL'} ${msg}`); 
   await page.waitForSelector('#nep-panel [data-sec=mine] .nep-login');
   check(await page.$eval('#nep-panel [data-sec=mine]', el => el.textContent.includes('扫码登录')), '未登录时首页提示扫码登录');
   await page.screenshot({ path: OUT + '/1-panel.png' });
+  // 未登录、空队列时也能直接保活。模拟外部打断，再验证手动暂停不被抢回。
+  const silentButton = '#nep-panel .nep-top .nep-silent';
+  await page.click(silentButton);
+  await page.waitForFunction(() => document.getElementById('nep-audio')?.duration === 30);
+  await page.evaluate(() => document.getElementById('nep-audio').pause());
+  await page.waitForFunction(() => !document.getElementById('nep-audio').paused, null, { timeout: 4000 });
+  check(true, '静音保活被打断后恢复');
+  await page.click('#nep-panel .nep-nowbar .nep-toggle');
+  await sleep(1200);
+  check(await page.$eval('#nep-audio', a => a.paused), '手动暂停不会自动恢复');
+  await page.click(silentButton);
+  await page.waitForSelector('.nep-silent.nep-on');
+  await page.click(silentButton);
+  check(await page.$eval('#nep-audio', a => a.paused), '空队列可以退出保活');
+
 
   // 搜索并播放
   await nav('search');
@@ -116,8 +131,36 @@ const check = (cond, msg) => { console.log(`${cond ? 'PASS' : 'FAIL'} ${msg}`); 
   await page.waitForSelector('#nep-panel [data-act=play-daily]', { timeout: 10000 });
   await page.waitForSelector('#nep-panel [data-act=open-playlist]');
   check(await page.$eval('#nep-panel .nep-profile', el => getComputedStyle(el).flexDirection === 'column'), '首页个人资料居中竖排');
-  check(await page.$('#nep-panel [data-sec=rec], #nep-panel [data-sec=top], #nep-panel .nep-tab') === null, '首页只有个人资料、每日推荐和我的歌单');
+  check(await page.$('#nep-panel [data-sec=rec], #nep-panel [data-sec=top], #nep-panel .nep-tab') === null, '首页不再显示推荐歌单和排行榜');
   await page.screenshot({ path: OUT + '/3b-home.png' });
+  await page.click('#nep-panel [data-act=heart]');
+  await page.waitForFunction(() => document.getElementById('nep-audio').src.includes('song12'));
+  check(true, '心动模式从红心歌单获取推荐');
+  await page.click('#nep-panel [data-act=roam]');
+  await page.waitForFunction(() => document.getElementById('nep-audio').src.includes('song14'));
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem('nep:v1:queue')).queue.length === 3, null, { timeout: 6000 });
+  const radioIds = await page.evaluate(() => JSON.parse(localStorage.getItem('nep:v1:queue')).queue.map(t => t.id));
+  check(radioIds.join() === '14,15,99', '漫游去重，私人 FM 重复时用相似歌曲续播');
+  const modes = await page.evaluate(async url => {
+    const engine = await import(url);
+    engine.playIndex(2);
+    await engine.next();
+    const exhausted = engine.getState();
+    engine.setMode('shuffle');
+    const ids = [engine.getState().track.id];
+    for (let i = 0; i < 2; i++) {
+      engine.next();
+      ids.push(engine.getState().track.id);
+    }
+    engine.setMode('one');
+    engine.next();
+    const manual = engine.getState().track.id;
+    engine.setMode('loop');
+    return { stopped: !exhausted.playing && exhausted.index === 2, ids, manual };
+  }, new URL("engine.js", startupReqs.find(u => u.includes("/third-party/") && u.endsWith("/index.js"))).href);
+  check(modes.stopped, '漫游没有新歌时停在末尾');
+  check(new Set(modes.ids).size === 3, '随机播放一轮内不重复');
+  check(modes.ids[2] !== modes.manual, '单曲循环时手动下一首仍可切歌');
   // 歌单行尾的播放键：不进歌单页，直接开始放
   await page.click('#nep-panel [data-act=play-mine]');
   await page.waitForFunction(() => { const a = document.getElementById('nep-audio'); return a.src.includes('song11') && !a.paused; }, null, { timeout: 10000 });
@@ -225,7 +268,7 @@ const check = (cond, msg) => { console.log(`${cond ? 'PASS' : 'FAIL'} ${msg}`); 
   // 换歌：列表键进播放队列，点一首就换
   await page.click('#nep-panel .nep-controls [data-nav=queue]');
   await page.waitForSelector('#nep-panel .nep-row.nep-current');
-  check(await page.$eval('#nep-panel .nep-top h1', el => el.textContent === '播放队列') && await page.$eval('#nep-panel .nep-top .nep-silent', el => el.hidden), '「正在播放」的列表键进入播放队列，正在播放的一行高亮');
+  check(await page.$eval('#nep-panel .nep-top h1', el => el.textContent === '播放队列') && await page.$eval('#nep-panel .nep-top .nep-silent', el => !el.hidden && el.textContent.includes('保活')), '队列高亮当前歌曲，保活入口仍可见');
   await page.click('#nep-panel .nep-row[data-i="1"] .nep-row-main');
   await page.waitForFunction(() => { const a = document.getElementById('nep-audio'); return a.src.includes('song12') && !a.paused; }, null, { timeout: 10000 });
   check(true, '在播放队列里点一首，立即换成这首');
