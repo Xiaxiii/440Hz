@@ -1,13 +1,16 @@
-// 展开面板：首页（每日推荐、我的歌单、推荐歌单、排行榜）、歌单、搜索、播放队列、正在播放、账号与设置。
+// 展开面板：首页（推荐卡和歌单画廊）、歌单、搜索、播放队列、正在播放、账号与设置。
 // 点开播放器时才加载。页面是一个栈：首页在底，其余页面推入，左上角返回。
 import {
     api, store, settings, saveSettings, getLog, clearLog, getLoads, clearLoads, gen, miniBar, resetFloatPosition, likes,
     setEntry, setGlass, setGlassFx, ENTRY_OPTIONS, GLASS_OPTIONS, GLASSFX_OPTIONS,
     unlock, isUnlocked, SERVER_MIN, versionLess, applyBusy, getAudio,
-    serverUpdateStatus, serverUpdateText, restartServer, restartResultText, bundledServerVersion,
+    updateControls, bindUpdater,
 } from './index.js';
+import { normalizeHeroSlot, resolveHeroPlaylist, applyPlaylistOrder, movePlaylistInOrder, filterPlaylists, samePlaylists } from './ui-helpers.js';
 import * as engine from './engine.js';
 
+const ORDER_KEY = 'nep:v1:playlist-order';
+const order = store.get(ORDER_KEY);
 const HISTORY_KEY = 'nep:v1:search-history';
 const HISTORY_MAX = 8;
 
@@ -64,45 +67,61 @@ min-width:0;background:var(--nep-raise);border-radius:12px;padding:9px 12px}
 .nep-bone{display:block;border-radius:6px;background:var(--nep-raise)}
 .nep-ph{display:block;background:var(--nep-raise-2)}
 
-/* 首页顶部的个人资料：头像居中，下面昵称、简介、地区；背景是放大的小尺寸头像，自带柔焦。点一下进「账号与设置」 */
-.nep-sec.nep-profile-sec{position:relative;isolation:isolate;margin:0 0 6px}
-.nep-profile-bg{position:absolute;z-index:-1;top:-2px;left:-16px;width:calc(100% + 32px);height:calc(100% + 2px);object-fit:cover;opacity:.3;pointer-events:none;
-/* taste-skill-ignore: 头像氛围色向下淡出 */-webkit-mask-image:linear-gradient(#000,rgba(0,0,0,.6) 55%,transparent);
-/* taste-skill-ignore: 同上 */mask-image:linear-gradient(#000,rgba(0,0,0,.6) 55%,transparent)}
-.nep-profile{display:flex;flex-direction:column;align-items:center;padding:10px 12px 14px;border-radius:22px;text-align:center;cursor:pointer;
-transition:transform .16s var(--nep-ease-out)}
-.nep-profile:active{transform:scale(.98)}
-.nep-profile-avatar{flex:none;display:grid;place-items:center;width:76px;height:76px;border-radius:50%;overflow:hidden;background:var(--nep-raise-2);
-color:var(--nep-ink-2);font-size:28px;box-shadow:0 0 0 3px var(--nep-paper),0 8px 20px rgba(0,0,0,.16)}
+/* 首页与账号页共用横排资料，首页只留一行签名 */
+.nep-sec.nep-profile-sec{margin:0 0 14px}
+.nep-profile{display:flex;align-items:center;gap:14px;padding:14px 16px}
+.nep-profile-avatar{flex:none;display:grid;place-items:center;width:56px;height:56px;border-radius:50%;overflow:hidden;
+background:var(--nep-raise);color:var(--nep-ink-2);font-size:21px}
 .nep-profile-avatar img{display:block;width:100%;height:100%;object-fit:cover}
-.nep-profile-main{min-width:0;max-width:100%;margin-top:12px}
-.nep-profile-name{display:flex;align-items:center;justify-content:center;gap:8px;min-width:0;font-size:20px;font-weight:700;line-height:1.25}
+.nep-profile-main{flex:1;min-width:0}
+.nep-profile-name{display:flex;align-items:center;gap:8px;font-size:17px;font-weight:650;line-height:1.3}
 .nep-profile-name>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.nep-profile-name>.nep-bone{margin:0 auto}
 .nep-vip{flex:none;padding:0 6px;border-radius:6px;font-size:10px;font-weight:700;line-height:17px;color:var(--nep-tint-ink);background:var(--nep-tint)}
-.nep-profile-bio{margin:4px 0 0;font-size:13px;line-height:1.45;color:var(--nep-ink-2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.nep-profile-meta{display:flex;align-items:center;justify-content:center;gap:5px;margin-top:6px;font-size:12px;line-height:1.3;color:var(--nep-ink-2)}
-.nep-profile-meta i{font-size:11px;opacity:.8}
-.nep-profile-main>.nep-bone{margin-left:auto;margin-right:auto}
-/* 「账号与设置」里同一块资料横着排 */
-.nep-group .nep-profile{flex-direction:row;gap:16px;padding:14px 16px;border-radius:0;text-align:left;cursor:default}
-.nep-group .nep-profile:active{transform:none}
-.nep-group .nep-profile-avatar{width:60px;height:60px;font-size:24px;box-shadow:none}
-.nep-group .nep-profile-main{flex:1;margin-top:0}
-.nep-group :is(.nep-profile-name,.nep-profile-meta){justify-content:flex-start}
-.nep-group .nep-profile-bio{font-size:14px}
+.nep-profile-bio,.nep-profile-meta{margin:4px 0 0;font-size:13px;color:var(--nep-ink-2);overflow-wrap:anywhere}
+.nep-profile-meta i{margin-right:5px}
+.nep-g-mast{cursor:pointer;padding:4px;gap:12px}
+.nep-g-mast .nep-profile-avatar{width:44px;height:44px;font-size:17px}
+.nep-g-mast .nep-profile-bio{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.nep-g-mast>i{color:var(--nep-ink-2);font-size:13px;margin-right:8px}
 
-.nep-sub-head{min-height:30px;margin:10px 0 2px}
-#nep-panel .nep-sub-head h2{font-size:13px;font-weight:600;color:var(--nep-ink-2)}
-/* 歌单一行：封面、名称、曲目数，行尾直接播放 */
-.nep-pl-row{min-height:68px}
-.nep-pl-row .nep-lead{width:52px;height:52px;border-radius:12px}
-.nep-lead.nep-day{display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1;color:var(--nep-on-accent);background:var(--nep-accent)}
-.nep-day b{font-size:22px;font-weight:700;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
-.nep-day small{margin-top:3px;font-size:9px;font-weight:600;opacity:.9}
+/* 顶部卡片与歌单按面板宽度排版 */
+.nep-g-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+@media(max-width:459px){.nep-g-grid{grid-template-columns:minmax(0,1fr)}}
+.nep-g-grid.nep-sorting{grid-template-columns:minmax(0,1fr)}
+#nep-panel :is(.nep-g-card,.nep-g-hero){margin:0;padding:10px;gap:10px;border-radius:17px;background:var(--nep-paper);
+box-shadow:0 2px 8px rgba(18,24,41,.04),inset 0 0 0 1px var(--nep-line)}
+#nep-panel .nep-g-hero{padding:16px;gap:14px;margin-bottom:12px;border-radius:22px;background:linear-gradient(115deg,var(--nep-tint),transparent 92%),var(--nep-paper)}
+.nep-g-card .nep-lead,.nep-g-hero .nep-lead{display:grid;place-items:center;color:var(--nep-ink-2);background:var(--nep-raise)}
+.nep-g-card .nep-lead{width:50px;height:50px;border-radius:12px}
+.nep-g-hero .nep-lead{width:66px;height:66px;border-radius:15px}
+.nep-g-card .nep-row-title{font-weight:600;font-size:14px}
+.nep-g-hero .nep-row-title{font-size:18px;font-weight:700}
+.nep-g-hero .nep-lead.nep-day{display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1;
+color:var(--nep-accent);background:var(--nep-paper);box-shadow:inset 0 0 0 1px var(--nep-line)}
+.nep-day b{font-size:28px;font-weight:700;font-variant-numeric:tabular-nums}
+.nep-day small{margin-top:4px;font-size:11px;font-weight:600;color:inherit}
 .nep-row-sub .nep-heart{margin:0 4px 0 0;font-size:10px}
-#nep-panel .nep-row .nep-row-play{width:38px;height:38px;margin-right:4px;background:var(--nep-raise);color:var(--nep-ink);font-size:12px}
+#nep-panel .nep-row .nep-row-play{width:36px;height:36px;background:var(--nep-raise);color:var(--nep-ink);font-size:12px}
+#nep-panel .nep-row.nep-g-hero .nep-row-play{width:44px;height:44px;background:var(--nep-accent);color:var(--nep-on-accent);font-size:15px}
 .nep-row-play .fa-play{margin-left:2px}
+.nep-g-head{margin:18px 0 10px;gap:4px}
+#nep-panel .nep-g-head h2{font-size:17px}
+.nep-g-head small{opacity:1;font-size:12px;color:var(--nep-ink-2);font-weight:500;margin-left:6px}
+#nep-panel .nep-g-filter{padding:0 9px;min-height:34px;font-size:13px;border-radius:16px;color:var(--nep-ink-2)}
+#nep-panel .nep-g-filter[aria-pressed=true]{color:var(--nep-ink);background:var(--nep-raise);font-weight:600}
+.nep-sort-acts{display:flex}
+#nep-panel .nep-sort-acts .nep-icon{width:36px}
+#nep-panel .nep-sorting .nep-g-card{cursor:grab}
+#nep-panel .nep-sorting .nep-drop-over{outline:2px solid var(--nep-accent);outline-offset:-2px}
+@media (hover:hover) and (pointer:fine){
+#nep-panel :is(.nep-g-card,.nep-g-hero):hover{background-color:var(--nep-hover)}
+#nep-panel .nep-g-card .nep-row-play:hover{background:var(--nep-tint);color:var(--nep-accent)}}
+@media (max-width:359px){
+#nep-panel .nep-g-filter{padding:0 6px}
+.nep-g-head small{display:none}
+#nep-panel .nep-g-hero{padding:12px;gap:10px}
+.nep-g-hero .nep-lead{width:54px;height:54px}}
+
 .nep-login{display:flex;flex-direction:column;align-items:center;gap:6px;padding:26px 16px 10px;text-align:center}
 .nep-login h2{margin:0;font-size:17px;font-weight:700}
 .nep-login p{margin:0 0 10px;font-size:13px;color:var(--nep-ink-2)}
@@ -119,7 +138,7 @@ linear-gradient(#fff,#fff) left 22px bottom 14px/3px 18px no-repeat,linear-gradi
 .nep-row-title,.nep-row-sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .nep-row-sub{margin-top:2px;color:var(--nep-ink-2);font-size:13px}
 .nep-row.nep-current .nep-row-title{color:var(--nep-accent);font-weight:600}
-#nep-panel .nep-row .nep-icon{color:var(--nep-ink-2);font-size:15px}
+#nep-panel .nep-row .nep-icon:where(:not(.nep-row-play)){color:var(--nep-ink-2);font-size:15px}
 .nep-heart-off{color:transparent!important;-webkit-text-stroke:1.6px var(--nep-ink-2)}
 .nep-heart{color:var(--nep-accent);font-size:11px;margin-left:6px;vertical-align:1px}
 .nep-badge{display:inline-block;margin-left:6px;padding:0 5px;border-radius:5px;font-size:10px;font-weight:700;line-height:16px;vertical-align:2px;
@@ -166,7 +185,7 @@ background:var(--nep-raise);cursor:pointer;overflow:hidden;touch-action:pan-y;us
 .nep-gen{color:var(--nep-busy)!important}
 .nep-done{color:var(--nep-ok)!important}
 
-/* 正在播放：封面放大、重度模糊铺满做底，随播放缓慢漂移（暂停时停住）；白字。
+/* 正在播放：封面放大、重度模糊铺满做底，随播放缓慢漂移（暂停时停住）。
    中间一块在封面和歌词之间切换：点封面看歌词，点歌词回封面 */
 .nep-np-bg{position:absolute;inset:0;z-index:0;border-radius:inherit;overflow:hidden;background:#1b1b20;pointer-events:none}
 /* 不用 filter: blur：直接把 32px 的小图拉大，浏览器插值出来就是柔和的色块。
@@ -178,19 +197,20 @@ opacity:0;transition:opacity 1.1s ease;animation:nep-drift 26s ease-in-out infin
 #nep-panel.nep-np-live .nep-np-bg img{animation-play-state:running}
 #nep-panel.nep-busy .nep-np-bg img{animation:none}
 @keyframes nep-drift{from{transform:scale(1) rotate(0)}to{transform:scale(1.14) rotate(8deg) translate3d(3%,-2%,0)}}
-/* 上浅下深：顶栏和封面透出颜色，下面的按键落在更沉的底上 */
-.nep-np-bg::after{content:"";position:absolute;inset:0;
-background:linear-gradient(180deg,rgba(12,12,16,.28),rgba(12,12,16,.42) 45%,rgba(12,12,16,.7))}
-#nep-panel[data-view=now]>:is(.nep-top,.nep-body){--nep-ink:#fff;--nep-ink-2:rgba(255,255,255,.62);--nep-raise:rgba(255,255,255,.1);
---nep-raise-2:rgba(255,255,255,.16);--nep-raise-3:rgba(255,255,255,.24);--nep-accent:#ff5c52;--nep-busy:#ff9f0a;--nep-ok:#30d158;color:var(--nep-ink)}
+/* 浅色舞台用瓷白蒙层，深色舞台保留封面氛围。 */
+.nep-np-bg::after{content:"";position:absolute;inset:0;background:linear-gradient(rgba(248,249,251,.76),rgba(248,249,251,.97))}
+:root[data-nep-glass=light] .nep-np-bg{background:#f8f9fb}
+:root[data-nep-glass=light] .nep-np-art{box-shadow:0 18px 35px -12px rgba(25,31,45,.26)}
+:root[data-nep-glass=dark] .nep-np-bg::after{background:linear-gradient(rgba(12,12,16,.54),rgba(12,12,16,.85))}
+:root[data-nep-glass=dark] #nep-panel[data-view=now]>:is(.nep-top,.nep-body){--nep-ink:#fff;--nep-ink-2:rgba(255,255,255,.76);color:var(--nep-ink)}
 #nep-panel[data-view=now] .nep-top h1{text-align:center;font-size:14px;font-weight:500;color:var(--nep-ink-2)}
 #nep-panel[data-view=now] .nep-body{padding-bottom:10px}
 #nep-panel .nep-top .nep-silent{flex:none;display:flex;align-items:center;gap:5px;border-radius:18px;padding:0 10px;height:36px;font-size:13px;background:var(--nep-raise)}
-#nep-panel .nep-top .nep-silent.nep-on{background:var(--nep-accent);color:white}
+#nep-panel .nep-top .nep-silent.nep-on{background:var(--nep-accent);color:var(--nep-on-accent)}
 .nep-np{display:flex;flex-direction:column;min-height:100%;padding:0 6px}
 .nep-np-stage{position:relative;flex:1 1 auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;
 min-height:0;padding:6px 0 12px;touch-action:pan-y;user-select:none;-webkit-user-select:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
-.nep-np-stage:focus-visible{outline:2px solid rgba(255,255,255,.6);outline-offset:-2px;border-radius:20px}
+.nep-np-stage:focus-visible{outline:2px solid var(--nep-ink-2);outline-offset:-2px;border-radius:20px}
 .nep-np-face{display:flex;flex-direction:column;align-items:center;gap:18px;width:100%;
 transition:opacity .38s ease,transform .5s var(--nep-ease-out),visibility 0s}
 .nep-np-art{position:relative;display:grid;place-items:center;width:min(288px,70vw,33dvh);aspect-ratio:1;border-radius:18px;overflow:hidden;
@@ -203,7 +223,7 @@ box-shadow:0 26px 50px -14px rgba(0,0,0,.6),0 3px 10px rgba(0,0,0,.22);transform
 #nep-panel .nep-np-cover{display:block;width:100%;height:100%;object-fit:cover}
 #nep-panel .nep-np-cover:not([src]){display:none}
 /* 封面下的一句歌词：换句时淡出再淡入 */
-.nep-np-line{width:100%;min-height:21px;padding:0 12px;text-align:center;font-size:14.5px;line-height:21px;color:rgba(255,255,255,.78);
+.nep-np-line{width:100%;min-height:21px;padding:0 12px;text-align:center;font-size:14.5px;line-height:21px;color:var(--nep-ink-2);
 overflow:hidden;text-overflow:ellipsis;white-space:nowrap;transition:opacity .28s ease,transform .4s var(--nep-ease-out)}
 .nep-np-line.nep-swap{opacity:0;transform:translateY(5px);transition:none}
 
@@ -216,33 +236,33 @@ transition:opacity .38s ease,transform .5s var(--nep-ease-out),visibility 0s .38
 .nep-lyric-scroll{position:relative;height:100%;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;scrollbar-width:none;padding:0 14px}
 .nep-lyric-scroll::-webkit-scrollbar{display:none}
 .nep-lyric-scroll::before,.nep-lyric-scroll::after{content:"";display:block;height:44%}
-.nep-ly{padding:10px 0;text-align:center;font-size:18px;font-weight:600;line-height:1.5;color:#fff;text-wrap:balance;
+.nep-ly{padding:10px 0;text-align:center;font-size:18px;font-weight:600;line-height:1.5;color:var(--nep-ink);text-wrap:balance;
 opacity:.3;transform:scale(.93);transition:opacity .55s ease,transform .7s var(--nep-ease-out)}
-.nep-ly small{display:block;margin-top:2px;font-size:13.5px;font-weight:500;line-height:1.45}
+.nep-ly small{color:inherit;display:block;margin-top:2px;font-size:13.5px;font-weight:500;line-height:1.45}
 .nep-ly.nep-near{opacity:.48}
 .nep-ly.nep-on{opacity:1;transform:none}
 /* 拖动时对准定位线的那句 */
 .nep-ly.nep-aim:not(.nep-on){opacity:.8}
 .nep-lyric.nep-plain .nep-ly{opacity:.82;transform:none}
 .nep-lyric.nep-no-tr .nep-ly small{display:none}
-.nep-ly-msg{position:absolute;inset:0;display:grid;place-items:center;padding:0 24px;text-align:center;font-size:15px;color:rgba(255,255,255,.62)}
+.nep-ly-msg{position:absolute;inset:0;display:grid;place-items:center;padding:0 24px;text-align:center;font-size:15px;color:var(--nep-ink-2)}
 /* 拖动歌词时中间出现一条定位线：左边是这句的时间，右边点一下从这句开始放 */
 .nep-ly-guide{position:absolute;left:4px;right:0;top:50%;display:flex;align-items:center;gap:10px;height:0;opacity:0;pointer-events:none;transition:opacity .2s ease}
 .nep-lyric.nep-scrub .nep-ly-guide{opacity:1}
-.nep-ly-guide span{font-size:11.5px;font-weight:600;color:rgba(255,255,255,.7);font-variant-numeric:tabular-nums}
-.nep-ly-guide::before{content:"";order:1;flex:1;height:1px;background:linear-gradient(90deg,rgba(255,255,255,.35),rgba(255,255,255,.12))}
-#nep-panel .nep-ly-guide button{order:2;width:36px;height:36px;font-size:12px;color:#fff}
+.nep-ly-guide span{font-size:11.5px;font-weight:600;color:var(--nep-ink-2);font-variant-numeric:tabular-nums}
+.nep-ly-guide::before{content:"";order:1;flex:1;height:1px;background:var(--nep-raise-3)}
+#nep-panel .nep-ly-guide button{order:2;width:36px;height:36px;font-size:12px;color:var(--nep-ink)}
 .nep-lyric.nep-scrub .nep-ly-guide button{pointer-events:auto}
 #nep-panel .nep-ly-tr{position:absolute;right:4px;bottom:0;display:grid;place-items:center;width:40px;height:40px;border-radius:12px;
-font-size:12px;font-weight:600;color:rgba(255,255,255,.45)}
+font-size:12px;font-weight:600;color:var(--nep-ink-2)}
 .nep-ly-tr span{display:grid;place-items:center;width:24px;height:24px;border-radius:7px;box-shadow:inset 0 0 0 1.25px currentColor}
-#nep-panel .nep-ly-tr.nep-on{color:#fff}
+#nep-panel .nep-ly-tr.nep-on{color:var(--nep-ink)}
 
 .nep-np-info{display:flex;align-items:center;gap:2px;margin-top:4px}
 .nep-np-text{flex:1;min-width:0;padding-left:2px}
 .nep-np-title{font-size:21px;font-weight:700;line-height:1.3;letter-spacing:-.01em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .nep-np-sub{margin-top:3px;font-size:14.5px;color:var(--nep-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#nep-panel .nep-np-info .nep-icon{width:44px;height:44px;font-size:21px;color:rgba(255,255,255,.8)}
+#nep-panel .nep-np-info .nep-icon{width:44px;height:44px;font-size:21px;color:var(--nep-ink-2)}
 #nep-panel .nep-np-info .nep-like.nep-on{color:var(--nep-accent)}
 #nep-panel .nep-np-info .nep-like.nep-pop i{animation:nep-pop .45s var(--nep-spring)}
 @keyframes nep-pop{40%{transform:scale(1.28)}}
@@ -253,22 +273,22 @@ font-size:12px;font-weight:600;color:rgba(255,255,255,.45)}
 border:0;border-radius:0;outline-offset:0}
 /* taste-skill-ignore: 单色进度填充，不是渐变 */
 #nep-panel .nep-seek::-webkit-slider-runnable-track{height:3px;border:0;border-radius:2px;box-shadow:none;
-background:linear-gradient(rgba(255,255,255,.92),rgba(255,255,255,.92)) 0/var(--nep-fill,0%) 100% no-repeat,rgba(255,255,255,.2)}
+background:linear-gradient(var(--nep-ink),var(--nep-ink)) 0/var(--nep-fill,0%) 100% no-repeat,var(--nep-raise-2)}
 /* taste-skill-ignore: 同上 */
 #nep-panel .nep-seek::-moz-range-track{height:3px;border:0;border-radius:2px;box-shadow:none;
-background:linear-gradient(rgba(255,255,255,.92),rgba(255,255,255,.92)) 0/var(--nep-fill,0%) 100% no-repeat,rgba(255,255,255,.2)}
+background:linear-gradient(var(--nep-ink),var(--nep-ink)) 0/var(--nep-fill,0%) 100% no-repeat,var(--nep-raise-2)}
 #nep-panel .nep-seek::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:11px;height:11px;margin-top:-4px;border-radius:50%;
-background:#fff;border:0;box-shadow:0 1px 5px rgba(0,0,0,.3);cursor:pointer;transition:transform .2s var(--nep-ease-out)}
+background:var(--nep-ink);border:0;box-shadow:0 1px 5px rgba(0,0,0,.3);cursor:pointer;transition:transform .2s var(--nep-ease-out)}
 #nep-panel .nep-seek:active::-webkit-slider-thumb{transform:scale(1.5)}
-#nep-panel .nep-seek::-moz-range-thumb{width:11px;height:11px;border-radius:50%;background:#fff;border:0;box-shadow:0 1px 5px rgba(0,0,0,.3)}
-.nep-times{display:flex;justify-content:space-between;margin-top:1px;font-size:11.5px;font-weight:500;color:rgba(255,255,255,.55);font-variant-numeric:tabular-nums}
+#nep-panel .nep-seek::-moz-range-thumb{width:11px;height:11px;border-radius:50%;background:var(--nep-ink);border:0;box-shadow:0 1px 5px rgba(0,0,0,.3)}
+.nep-times{display:flex;justify-content:space-between;margin-top:1px;font-size:11.5px;font-weight:500;color:var(--nep-ink-2);font-variant-numeric:tabular-nums}
 .nep-controls{display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding:0 2px}
 #nep-panel .nep-controls .nep-icon{width:52px;height:52px;font-size:22px}
-#nep-panel .nep-controls .nep-side{width:44px;height:44px;font-size:17px;color:rgba(255,255,255,.66)}
-/* 播放键：一圈细白环，不填底色 */
-#nep-panel .nep-controls .nep-np-toggle{width:66px;height:66px;font-size:24px;box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.5)}
+#nep-panel .nep-controls .nep-side{width:44px;height:44px;font-size:17px;color:var(--nep-ink-2)}
+
+#nep-panel .nep-controls .nep-np-toggle{width:66px;height:66px;font-size:24px;background:var(--nep-ink);color:var(--nep-base)}
 #nep-panel .nep-controls .nep-np-toggle .fa-play{margin-left:3px}
-#nep-panel .nep-controls .nep-np-toggle:active{background:rgba(255,255,255,.14)}
+#nep-panel .nep-controls .nep-np-toggle:active{opacity:.8}
 /* 还没有歌：封面位换成图标，给一个去首页的按钮，不显示红心和收藏 */
 .nep-np-blank{display:none;place-items:center;width:min(200px,50vw,25dvh);aspect-ratio:1;border-radius:22px;background:var(--nep-raise);
 color:var(--nep-ink-2);font-size:44px}
@@ -303,7 +323,11 @@ box-shadow:0 10px 40px rgba(0,0,0,.25);animation:nep-rise .34s var(--nep-ease-dr
 
 .nep-group-title{margin:22px 16px 8px;font-size:13px;font-weight:600;color:var(--nep-ink-2)}
 .nep-group-title:first-child{margin-top:6px}
-.nep-group{border-radius:18px;background:var(--nep-raise);overflow:hidden}
+.nep-group{border-radius:18px;background:var(--nep-paper);overflow:hidden}
+.nep-diag{margin-top:16px}
+.nep-diag summary{cursor:pointer;padding:8px 0}
+.nep-hero-name{opacity:1;max-width:52%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--nep-ink-2)}
+#nep-panel .nep-updates{padding:14px 16px}
 .nep-set{display:flex;align-items:center;gap:12px;width:100%;min-height:50px;padding:6px 16px;text-align:left}
 #nep-panel :is(.nep-set,.nep-profile)+.nep-set{box-shadow:inset 0 1px 0 var(--nep-raise)}
 .nep-set>span{flex:1;min-width:0}
@@ -339,13 +363,18 @@ const state = {
     search: { keywords: '', tracks: [], hasMore: false, offset: 0, loading: false, error: '' },
     history: (store.get(HISTORY_KEY, []) || []).slice(0, HISTORY_MAX),
     playlists: null,
+    rawPlaylists: null,
+    order: Array.isArray(order) ? order : [],
+    filter: 'all',
+    sorting: false,
+    diagOpen: false,
     playlistsError: '',
     playlistsLoading: false,
     playlist: null, // { kind: mine|daily, meta, tracks, hasMore, loading, error }
     account: null,
     accountError: '',
     qr: null,
-    sheet: null, // { track, i, mode: 'actions' | 'collect' }
+    sheet: null, // 歌曲操作、收藏、管理歌单或选择顶部卡片
     busyPlay: '', // 首页上正在取歌、准备直接播放的歌单，形如 mine:123
 };
 
@@ -409,21 +438,22 @@ function regionName(province) {
 
 /**
  * 个人资料块：头像、昵称、简介、地区。首页顶部和「账号与设置」共用。
- * extra 是接在地区后面的一句（首页放歌单数）。
+ * 首页仅显示昵称、VIP 与一行签名。
  */
-function profileBlock({ attrs = '', extra = '' } = {}) {
+function profileBlock(mast = false) {
     const a = state.account;
-    const wrap = (avatar, name, lines) => `<div class="nep-profile" ${attrs}><span class="nep-profile-avatar">${avatar}</span>
-        <div class="nep-profile-main"><div class="nep-profile-name">${name}</div>${lines}</div></div>`;
+    const attrs = mast ? 'data-nav="settings" role="button" tabindex="0" aria-label="账号与设置"' : '';
+    const wrap = (avatar, name, lines) => `<div class="nep-profile${mast ? ' nep-g-mast' : ''}" ${attrs}><span class="nep-profile-avatar">${avatar}</span>
+        <div class="nep-profile-main"><div class="nep-profile-name">${name}</div>${lines}</div>${mast ? CHEVRON : ''}</div>`;
     const icon = '<i class="fa-solid fa-user" aria-hidden="true"></i>';
     if (state.accountError && !a) return wrap(icon, '<span>连接失败</span>', `<p class="nep-profile-bio">${esc(state.accountError)}</p>`);
     if (!a) {
         return wrap('', '<span class="nep-bone" style="width:120px;height:20px"></span>',
             '<span class="nep-bone" style="width:180px;max-width:76%;height:13px;margin-top:9px"></span><span class="nep-bone" style="width:72px;height:11px;margin-top:8px"></span>');
     }
-    if (!a.loggedIn) return wrap(icon, '<span>未登录</span>', '<p class="nep-profile-bio">登录后同步歌单、红心与每日推荐</p>');
-    const region = regionName(a.province);
-    const meta = [region ? `<i class="fa-solid fa-location-dot" aria-hidden="true"></i>${region}` : '', extra].filter(Boolean).join('<span aria-hidden="true">·</span>');
+    if (!a.loggedIn) return wrap(icon, '<span>未登录</span>', '');
+    const region = !mast && regionName(a.province);
+    const meta = region ? `<i class="fa-solid fa-location-dot" aria-hidden="true"></i>${region}` : '';
     return wrap(a.avatar ? `<img src="${esc(art(a.avatar, 216))}" alt="">` : icon,
         `<span>${esc(a.nickname || '网易云用户')}</span>${a.vipType > 0 ? '<span class="nep-vip">VIP</span>' : ''}`,
         `${a.signature ? `<p class="nep-profile-bio">${esc(a.signature)}</p>` : ''}${meta ? `<div class="nep-profile-meta">${meta}</div>` : ''}`);
@@ -535,6 +565,9 @@ function build() {
             <button type="button" class="nep-icon" data-nav="queue" aria-label="播放队列"><i class="fa-solid fa-list-ul"></i></button>
             <div class="nep-nowbar-line"><i></i></div>
         </div>`;
+    root.addEventListener('error', e => {
+        if (e.target.matches?.('img:not(.nep-qr)')) e.target.removeAttribute('src');
+    }, true);
     document.body.appendChild(root);
     applyBusy();
     top = root.querySelector('.nep-top');
@@ -588,12 +621,13 @@ function build() {
         if (e.target.classList?.contains('nep-lyric-scroll')) onLyricScroll();
     }, true);
     for (const type of ['seeked', 'ratechange']) getAudio().addEventListener(type, () => syncLyric());
+    bindPlaylistDrag();
     root.addEventListener('click', onClick);
     root.addEventListener('submit', onSubmit);
     root.addEventListener('change', onChange);
     root.addEventListener('input', onInput);
     root.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' && e.target.matches('[role=button]:is([data-act],[data-nav])')) {
+        if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[role=button]:is([data-act],[data-nav])')) {
             e.preventDefault();
             e.target.click();
             return;
@@ -762,7 +796,11 @@ function renderBody() {
     body.innerHTML = (renderers[renderedView] || renderHome)();
     watchMore();
     if (renderedView === 'now') renderNow();
-    if (renderedView === 'settings') showServerUpdate();
+    if (renderedView === 'settings') {
+        bindUpdater(body.querySelector('.nep-updates'));
+        const diag = body.querySelector('.nep-diag');
+        diag.addEventListener('toggle', () => { if (diag.isConnected) state.diagOpen = diag.open; });
+    }
 }
 
 /** 面板重新打开、页面没换：播放状态、红心、歌单数据在收起期间可能变了，逐项对齐。 */
@@ -819,7 +857,7 @@ function syncRowHearts() {
 
 // ---------- 首页 ----------
 
-// 首页：个人资料，下面是每日推荐和账号里的全部歌单。
+// 首页：账号栏、自选顶部卡片和歌单画廊。
 // 数据各自到达时只替换对应的那一块；内容没变就不碰 DOM，免得封面重新加载闪一下
 const HOME = ['profile', 'mine'];
 const homeHtml = new Map();
@@ -848,34 +886,39 @@ function updateHome(key) {
 }
 
 function renderProfile() {
-    const a = state.account;
-    const n = a?.loggedIn ? state.playlists?.length : 0;
-    const bg = a?.loggedIn && a.avatar ? `<img class="nep-profile-bg" src="${esc(art(a.avatar, 48))}" alt="" aria-hidden="true">` : '';
-    return `<section class="nep-sec nep-profile-sec" data-sec="profile">${bg}${profileBlock({
-        attrs: 'data-nav="settings" role="button" tabindex="0" aria-label="账号与设置"',
-        extra: n ? `${n} 个歌单` : '',
-    })}</section>`;
+    return `<section class="nep-sec nep-profile-sec" data-sec="profile">${profileBlock(true)}</section>`;
 }
 
 const pane = (key, inner) => `<section class="nep-sec" data-sec="${key}">${inner}</section>`;
-
 const playGlyph = (busy) => `<i class="fa-solid ${busy ? 'fa-circle-notch fa-spin' : 'fa-play'}"></i>`;
 
-/** 歌单一行：点行进歌单页，点行尾的播放键直接放。 */
-function listRow({ act, playAct, i = 0, cover = '', leadHtml = '', name, sub, busy = false }) {
-    return `<div class="nep-row nep-pl-row" data-act="${act}" data-i="${i}" role="button" tabindex="0" aria-label="${esc(name)}">${leadHtml || lead(cover, 120)}
-        <div class="nep-row-main"><div class="nep-row-title">${esc(name)}</div><div class="nep-row-sub">${sub}</div></div>
-        <button type="button" class="nep-icon nep-row-play" data-act="${playAct}" data-i="${i}" aria-label="播放：${esc(name)}">${playGlyph(busy)}</button></div>`;
+function playlistCard(p, i, hero = false) {
+    const sorting = !hero && state.sorting;
+    const attrs = sorting ? 'draggable="true"' : `data-act="open-playlist" data-i="${i}" role="button" tabindex="0"`;
+    const icon = p.liked ? 'fa-heart' : 'fa-music';
+    const cover = p.cover ? lead(p.cover, hero ? 160 : 120) : `<span class="nep-lead"><i class="fa-solid ${icon}"></i></span>`;
+    const controls = sorting ? `<div class="nep-sort-acts">
+        ${[['top','置顶','angles-up'], ['up','上移','arrow-up'], ['down','下移','arrow-down']].map(([step, label, icon]) =>
+            `<button type="button" class="nep-icon" data-act="sort-${step}" aria-label="${label}：${esc(p.name)}" ${(step === 'down' ? i === state.playlists.length - 1 : !i) ? 'disabled' : ''}><i class="fa-solid fa-${icon}"></i></button>`).join('')}
+        </div>` : `<button type="button" class="nep-icon nep-row-play" data-act="play-mine" data-i="${i}" aria-label="播放：${esc(p.name)}">${playGlyph(state.busyPlay === `mine:${p.id}`)}</button>`;
+    return `<div class="nep-row ${hero ? 'nep-g-hero' : 'nep-g-card'}" data-pid="${esc(p.id)}" ${attrs} aria-label="${esc(p.name)}">
+        ${cover}<div class="nep-row-main"><div class="nep-row-title">${esc(p.name)}</div>
+        <div class="nep-row-sub nep-mine-sub">${p.count} 首${p.mine ? '' : ' · 收藏'}</div></div>${controls}</div>`;
 }
 
-function dailyRow() {
+function heroCard() {
+    const slot = normalizeHeroSlot(settings.homeHero);
+    if (slot === 'off') return '';
+    const p = resolveHeroPlaylist(slot, state.playlists);
+    if (p) return playlistCard(p, state.playlists.indexOf(p), true);
+    if (slot !== 'daily' && !state.playlists && !state.playlistsError) return '';
     const h = state.home;
     const d = today();
     const tile = `<span class="nep-lead nep-day" aria-hidden="true"><b>${d.day}</b><small>${d.month}</small></span>`;
-    const shell = (attrs, sub, tail) => `<div class="nep-row nep-pl-row" ${attrs}>${tile}
+    const shell = (attrs, sub, tail) => `<div class="nep-row nep-g-hero" ${attrs}>${tile}
         <div class="nep-row-main"><div class="nep-row-title">每日推荐</div><div class="nep-row-sub">${sub}</div></div>${tail}</div>`;
     if (h.dailyError) {
-        return shell('data-act="reload-daily" role="button" tabindex="0"', `没取到：${esc(h.dailyError)}`,
+        return shell('data-act="reload-daily" role="button" tabindex="0"', esc(h.dailyError),
             '<button type="button" class="nep-btn nep-btn-sm" data-act="reload-daily">重试</button>');
     }
     if (!h.daily) return shell('aria-busy="true"', '<span class="nep-bone" style="width:70%;height:12px;margin-top:6px"></span>', '');
@@ -885,23 +928,111 @@ function dailyRow() {
         `<button type="button" class="nep-icon nep-row-play" data-act="play-daily" aria-label="播放每日推荐">${playGlyph(false)}</button>`);
 }
 
+function galleryHeader(all) {
+    const mixed = all?.some(p => p.mine) && all.some(p => !p.mine);
+    const filters = mixed && !state.sorting ? [['all', '全部'], ['mine', '创建'], ['fav', '收藏']].map(([key, label]) =>
+        `<button type="button" class="nep-g-filter" data-act="filter" data-filter="${key}" aria-pressed="${key === state.filter}">${label}</button>`).join('') : '';
+    return `<div class="nep-sec-head nep-g-head"><h2>我的歌单${all ? `<small>${all.length}</small>` : ''}</h2>${filters}
+        <button type="button" class="nep-icon" data-act="home-more" aria-label="管理歌单"><i class="fa-solid fa-ellipsis"></i></button></div>`;
+}
+
+function homeSheet(mode) {
+    const hero = mode === 'hero';
+    const label = hero ? '首页顶部卡片' : '管理歌单';
+    const action = (act, icon, text, disabled = false) =>
+        `<button type="button" class="nep-act" data-act="${act}" ${disabled ? 'disabled' : ''}><i class="fa-solid fa-${icon}"></i><span>${text}</span></button>`;
+    const current = normalizeHeroSlot(settings.homeHero);
+    const option = (slot, name, art) =>
+        `<button type="button" class="nep-act" data-act="choose-hero" data-slot="${esc(slot)}" aria-pressed="${slot === current}">
+            ${art}<span>${esc(name)}</span>${slot === current ? '<i class="fa-solid fa-check"></i>' : ''}</button>`;
+    const lists = state.playlists || [];
+    const rows = hero
+        ? option('daily', '每日推荐', '<i class="fa-solid fa-calendar-day"></i>')
+            + option('off', '隐藏顶部卡片', '<i class="fa-solid fa-eye-slash"></i>')
+            + lists.map(p => option('playlist:' + p.id, p.name, img(p.cover, 80))).join('')
+        : action('hero', 'image', '首页顶部卡片')
+            + action('sort-toggle', 'arrow-down-wide-short', state.sorting ? '完成排序' : '调整歌单顺序', !state.sorting && lists.length < 2)
+            + action('sort-reset', 'rotate-left', '恢复默认顺序', !state.order.length)
+            + action('refresh-playlists', 'rotate-right', state.playlistsLoading ? '刷新中…' : '刷新歌单', state.playlistsLoading);
+    return { label, html: `<div class="nep-sheet-head"><h3>${label}</h3></div>${rows}
+        <button type="button" class="nep-sheet-cancel" data-act="sheet-close">取消</button>` };
+}
+
+// 排序时始终展示完整列表。只移动一张卡片，首尾以外的按钮状态不会改变。
+function moveCard(card, target) {
+    if (!card || !target || card === target || !body.contains(card) || card.parentElement !== target.parentElement) return;
+    const grid = card.parentElement;
+    const { firstElementChild: first, lastElementChild: last } = grid;
+    const from = state.playlists.findIndex(p => String(p.id) === card.dataset.pid);
+    const to = state.playlists.findIndex(p => String(p.id) === target.dataset.pid);
+    const moved = movePlaylistInOrder(state.playlists, from, to);
+    if (moved === state.playlists) return;
+    state.playlists = moved;
+    state.order = moved.map(p => p.id);
+    store.set(ORDER_KEY, state.order);
+    grid.insertBefore(card, from < to ? target.nextElementSibling : target);
+    for (const row of new Set([first, last, grid.firstElementChild, grid.lastElementChild])) {
+        for (const btn of row.querySelectorAll('button')) {
+            btn.disabled = btn.dataset.act === 'sort-down' ? !row.nextElementSibling : !row.previousElementSibling;
+        }
+    }
+    // 置顶的歌单也可能是顶部卡片，保持它的下标与列表一致。
+    const hero = body.querySelector('.nep-g-hero[data-pid]');
+    if (hero) {
+        hero.dataset.i = String(moved.findIndex(p => String(p.id) === hero.dataset.pid));
+        hero.querySelector('[data-act=play-mine]').dataset.i = hero.dataset.i;
+    }
+    homeHtml.delete('mine');
+}
+
+function bindPlaylistDrag() {
+    let dragged = null;
+    let over = null;
+    const card = e => e.target.closest('.nep-sorting .nep-g-card');
+    const highlight = row => {
+        if (over === row) return;
+        over?.classList.remove('nep-drop-over');
+        over = row;
+        over?.classList.add('nep-drop-over');
+    };
+    const clear = () => { highlight(null); dragged = null; };
+    body.addEventListener('dragstart', e => {
+        dragged = card(e);
+        if (!dragged) return;
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', dragged.dataset.pid);
+    });
+    body.addEventListener('dragover', e => {
+        if (!dragged) return;
+        const row = card(e);
+        if (row) e.preventDefault();
+        highlight(row !== dragged ? row : null);
+    });
+    body.addEventListener('drop', e => {
+        if (!dragged) return;
+        e.preventDefault();
+        moveCard(dragged, card(e));
+        clear();
+    });
+    body.addEventListener('dragend', clear);
+}
+
 function refreshButton(act) {
     const busy = state.playlistsLoading || !!state.playlist?.loading;
     return `<button type="button" class="nep-icon" data-act="${act}" ${busy ? 'disabled' : ''} aria-label="刷新：跳过缓存，从网易云重新获取">
         <i class="fa-solid fa-rotate-right${busy ? ' fa-spin' : ''}"></i></button>`;
 }
 
-const ROW_BONE = '<div class="nep-row nep-pl-row" aria-hidden="true"><span class="nep-lead"></span><div class="nep-row-main">'
+const ROW_BONE = '<div class="nep-row nep-g-card" aria-hidden="true"><span class="nep-lead"></span><div class="nep-row-main">'
     + '<span class="nep-bone" style="width:50%;height:14px"></span><span class="nep-bone" style="width:24%;height:12px;margin-top:7px"></span></div></div>';
 
-/** 每日推荐在最上面，下面是账号里的全部歌单。 */
 function renderMineSection() {
     if (state.account?.loggedIn === false) {
         return pane('mine', `<div class="nep-login"><h2>登录网易云</h2><p>登录后显示每日推荐、自己的歌单和红心</p>
             <button type="button" class="nep-btn nep-btn-primary" data-nav="settings">扫码登录</button></div>`);
     }
     const all = state.playlists;
-    const head = `<div class="nep-sec-head nep-sub-head"><h2>我的歌单${all ? ` · ${all.length}` : ''}</h2>${refreshButton('refresh-playlists')}</div>`;
+    const head = galleryHeader(all);
     let rows;
     if (state.playlistsError) {
         rows = `<div class="nep-error">${esc(state.playlistsError)}</div><button type="button" class="nep-btn" data-act="reload-playlists">重试</button>`;
@@ -910,16 +1041,15 @@ function renderMineSection() {
     } else if (!all.length) {
         rows = '<div class="nep-hint">网易云账号里还没有歌单。</div>';
     } else {
-        rows = all.map((p, i) => listRow({
-            act: 'open-playlist', playAct: 'play-mine', i, cover: p.cover, name: p.name, busy: state.busyPlay === `mine:${p.id}`,
-            sub: `<span class="nep-mine-sub">${p.liked ? '<i class="fa-solid fa-heart nep-heart" aria-hidden="true"></i>' : ''}${p.count} 首${p.liked || p.mine ? '' : ' · 收藏'}</span>`,
-        })).join('');
+        rows = filterPlaylists(all, state.sorting ? 'all' : state.filter).map(({ p, i }) => playlistCard(p, i)).join('');
     }
     const radio = loggedIn() ? `<div class="nep-actions">
         <button type="button" class="nep-btn nep-btn-soft" data-act="heart" ${state.busyPlay ? 'disabled' : ''}><i class="fa-solid fa-heart-pulse"></i>${state.busyPlay === 'heart' ? '加载中…' : '心动模式'}</button>
         <button type="button" class="nep-btn nep-btn-soft" data-act="roam" ${state.busyPlay ? 'disabled' : ''}><i class="fa-solid fa-compass"></i>${state.busyPlay === 'roam' ? '加载中…' : '漫游模式'}</button>
     </div>` : '';
-    return pane('mine', `${radio}${dailyRow()}${head}${rows}`);
+    const grid = state.playlistsError || all?.length === 0 ? rows
+        : `<div class="nep-g-grid${state.sorting ? ' nep-sorting' : ''}">${rows}</div>`;
+    return pane('mine', `${heroCard()}${radio}${head}${grid}`);
 }
 
 // ---------- 歌单页 ----------
@@ -1124,7 +1254,7 @@ function renderNow() {
         np.classList.toggle('nep-playing', !!playing);
         np.classList.toggle('nep-empty', !t && !s.silent);
         root.classList.toggle('nep-np-live', !!playing);
-        // 顶栏写正在放的歌单名；深色底用封面的小图放大铺满
+        // 顶栏写正在放的歌单名，背景用小尺寸封面铺满
         top.querySelector('h1').textContent = (!s.silent && s.source?.name) || TITLES.now;
         setBg(t?.pic ? art(t.pic, 32) : '');
         np.querySelector('.nep-np-title').textContent = title;
@@ -1363,7 +1493,15 @@ function setLine(text, instant) {
     }));
 }
 
+let scrollFrame = 0;
 function scrollLyric(instant) {
+    cancelAnimationFrame(scrollFrame);
+    if (gen.state === 'generating') {
+        scrollFrame = requestAnimationFrame(() => { if (!lyric.scrub) positionLyric(true); });
+    } else positionLyric(instant);
+}
+
+function positionLyric(instant) {
     const box = lyricBox();
     if (!box) return;
     const scroll = box.querySelector('.nep-lyric-scroll');
@@ -1616,6 +1754,7 @@ function refreshSheet(fresh = false) {
 
 function renderSheet() {
     const sh = state.sheet;
+    if (sh.mode === 'home-more' || sh.mode === 'hero') return homeSheet(sh.mode);
     const t = sh.track;
     const head = `<div class="nep-sheet-head">${lead(t.pic)}<div><h3>${esc(t.name)}</h3>
         <div class="nep-row-sub">${esc(t.ar)}</div></div></div>`;
@@ -1668,7 +1807,7 @@ async function toggleLike(track) {
 function afterLikeChange() {
     if (!root || root.hidden) return;
     renderNow();
-    if (state.sheet) refreshSheet();
+    if (state.sheet?.track) refreshSheet();
     syncRowHearts();
 }
 
@@ -1800,6 +1939,13 @@ function options(key, items) {
         .map(([v, label]) => `<option value="${v}" ${settings[key] === v ? 'selected' : ''}>${label}</option>`).join('')}</select>`;
 }
 
+function heroName() {
+    const slot = normalizeHeroSlot(settings.homeHero);
+    if (slot === 'off') return '隐藏';
+    if (slot !== 'daily' && !state.playlists) return '指定歌单';
+    return resolveHeroPlaylist(slot, state.playlists)?.name || '每日推荐';
+}
+
 function renderSettings() {
     const ms = 'mediaSession' in navigator ? '可用' : '不可用，锁屏不显示歌名';
     const clock = (t) => {
@@ -1820,10 +1966,10 @@ function renderSettings() {
     return `
         <div class="nep-group-title">网易云账号</div>
         <div class="nep-group">${renderAccount()}</div>
-        <div class="nep-server-update" hidden></div>
 
         <div class="nep-group-title">外观</div>
         <div class="nep-group">
+            <button type="button" class="nep-set nep-set-btn" data-act="hero"><span>首页顶部卡片</span><small class="nep-hero-name">${esc(heroName())}</small>${CHEVRON}</button>
             <label class="nep-set"><span>常驻入口</span>${options('entry', ENTRY_OPTIONS)}</label>
             <label class="nep-set"><span>玻璃颜色</span>${options('glass', GLASS_OPTIONS)}</label>
             <label class="nep-set"><span>玻璃质感</span>${options('glassFx', GLASSFX_OPTIONS)}</label>
@@ -1844,7 +1990,10 @@ function renderSettings() {
             <div class="nep-hint">到时或回到酒馆页面后，恢复显示歌手名。当前：${esc(gen.label || '无')}</div>
         </div>
 
-        <div class="nep-group-title">诊断</div>
+        <div class="nep-group-title">版本与更新</div>
+        <div class="nep-group">${updateControls()}</div>
+
+        <details class="nep-diag" ${state.diagOpen ? 'open' : ''}><summary class="nep-group-title">运行诊断</summary>
         <div class="nep-group">
             <div class="nep-hint">最近 ${loads.length} 次页面加载${killed ? `，其中 ${killed} 次未记录正常离开或标签页被回收` : ''}。最新在上。</div>
             <div class="nep-log">${esc(loadText || '（空）')}</div>
@@ -1854,65 +2003,12 @@ function renderSettings() {
             <button type="button" class="nep-btn nep-btn-sm" data-act="log-clear">清空</button></div>
         </div>
 
+        </details>
         <div class="nep-group-title">关闭播放器</div>
         <div class="nep-group">
             <div class="nep-hint">停止播放、清空队列，收起悬浮胶囊或迷你播放条；登录状态保留。从魔法棒菜单或扩展设置再次打开时恢复。</div>
             <button type="button" class="nep-set nep-set-btn nep-danger" data-act="shutdown"><span>停止并关闭</span></button>
         </div>`;
-}
-
-// ---------- 服务端插件更新（账号与设置页顶部，只在服务器上的插件落后时出现） ----------
-
-let serverRestarting = false;
-let serverMsg = ''; // 重启的进度和结果；设置页重画后照样显示
-
-function serverBox(inner) {
-    const box = body?.querySelector('.nep-server-update');
-    if (!box) return;
-    box.hidden = !inner;
-    box.innerHTML = inner ? `<div class="nep-group-title">服务端插件</div><div class="nep-group">${inner}</div>` : '';
-}
-
-async function showServerUpdate(step = '') {
-    if (!body?.querySelector('.nep-server-update')) return;
-    if (serverRestarting || (serverMsg && !step)) {
-        serverBox(`<div class="nep-hint" role="status">${esc(serverMsg)}</div>`);
-        if (serverRestarting) return;
-    }
-    const st = await serverUpdateStatus();
-    if (serverRestarting || view().view !== 'settings') return;
-    if (!st.behind) {
-        if (!serverMsg) serverBox('');
-        return;
-    }
-    const btn = (act, text, primary) => `<button type="button" class="nep-btn nep-btn-sm${primary ? ' nep-btn-primary' : ''}" data-act="${act}">${text}</button>`;
-    const note = serverMsg ? `<div class="nep-hint">${esc(serverMsg)}</div>` : '';
-    serverBox(step === 'confirm'
-        ? `<div class="nep-hint">重启期间（一般十几秒）搜歌、打开歌单会失败，正在生成的回复会中断。</div>
-            <div class="nep-btn-row">${btn('server-restart-confirm', '确认重启', true)}${btn('server-restart-cancel', '取消')}</div>`
-        : `${note}<div class="nep-hint">${serverUpdateText(st)}</div>${st.how === 'restart' ? `<div class="nep-btn-row">${btn('server-restart', '重启酒馆并更新', true)}</div>` : ''}`);
-}
-
-async function runServerRestart() {
-    if (serverRestarting) return;
-    const say = (text) => {
-        serverMsg = text;
-        serverBox(`<div class="nep-hint" role="status">${esc(text)}</div>`);
-    };
-    serverRestarting = true;
-    say('正在重启酒馆…');
-    let res = null;
-    try {
-        res = await restartServer((sec) => say(`正在重启酒馆，等它重新起来…（${sec} 秒）`));
-        serverMsg = restartResultText(res, await bundledServerVersion());
-    } catch (error) {
-        serverMsg = `没能重启：${error?.message || error}`;
-    } finally {
-        serverRestarting = false;
-    }
-    toast(/已更新/.test(serverMsg) ? 'success' : 'info', serverMsg);
-    if (res?.ok && !res.relogin) refreshAccount(); // 设置页会重画，诊断里的版本跟着更新
-    else showServerUpdate();
 }
 
 // ---------- 数据 ----------
@@ -1977,7 +2073,7 @@ async function loadPlaylists({ fresh = false, quiet = false, reloadOpen = false 
     try {
         const data = await api('playlists', fresh ? { fresh: true } : {});
         if (fresh) playlistsCheckedAt = Date.now();
-        const unchanged = quiet && !state.playlistsError && JSON.stringify(state.playlists) === JSON.stringify(data.playlists);
+        const unchanged = quiet && !state.playlistsError && samePlaylists(state.rawPlaylists, data.playlists);
         state.playlistsError = '';
         applyPlaylists(data.playlists, reloadOpen);
         ok = true;
@@ -1992,7 +2088,9 @@ async function loadPlaylists({ fresh = false, quiet = false, reloadOpen = false 
         }
     }
     state.playlistsLoading = false;
-    if (state.sheet?.mode === 'collect') refreshSheet();
+    if (['collect', 'hero', 'home-more'].includes(state.sheet?.mode)) refreshSheet();
+    const hero = body?.querySelector('.nep-hero-name');
+    if (hero) hero.textContent = heroName();
     if (view().view === 'playlist') updatePlaylistView(state.playlist);
     else showPlaylistsChange();
     return ok;
@@ -2000,7 +2098,10 @@ async function loadPlaylists({ fresh = false, quiet = false, reloadOpen = false 
 
 /** 换上新的歌单列表；正打开的歌单如果曲目数或更新时间变了，就重新拉它的歌。 */
 function applyPlaylists(lists, reloadOpen = false) {
-    state.playlists = lists;
+    state.rawPlaylists = lists;
+    state.playlists = applyPlaylistOrder(lists, state.order);
+    if (!lists.some(p => p.mine) || !lists.some(p => !p.mine)) state.filter = 'all';
+    if (lists.length < 2) state.sorting = false;
     const pl = state.playlist;
     if (pl?.kind !== 'mine') return;
     const meta = lists.find(p => p.id === pl.meta.id);
@@ -2110,7 +2211,9 @@ function pollQr(key) {
             if (data.status === 803) {
                 state.qr = null;
                 state.account = null;
-                state.playlists = null;
+                state.playlists = state.rawPlaylists = null;
+                state.sorting = false;
+                state.filter = 'all';
                 state.playlistsError = '';
                 state.home = { ...state.home, daily: null, dailyError: '', loadedAt: 0 };
                 toast('success', '网易云登录成功');
@@ -2242,6 +2345,43 @@ function onClick(e) {
             return void closeSheet();
 
         // 首页
+        case 'home-more':
+        case 'hero':
+            state.sheet = { mode: act };
+            refreshSheet();
+            if (act === 'hero' && loggedIn() && !state.playlists) loadPlaylists();
+            return;
+        case 'choose-hero':
+            settings.homeHero = normalizeHeroSlot(actEl.dataset.slot);
+            saveSettings();
+            closeSheet();
+            if (view().view === 'settings') rerenderKeepScroll();
+            else updateHome('mine');
+            return;
+        case 'filter':
+            state.filter = actEl.dataset.filter;
+            return void updateHome('mine');
+        case 'sort-toggle':
+            state.sorting = !state.sorting;
+            closeSheet();
+            return void updateHome('mine');
+        case 'sort-reset':
+            state.order = [];
+            store.remove(ORDER_KEY);
+            state.playlists = state.rawPlaylists?.slice() ?? null;
+            state.sorting = false;
+            closeSheet();
+            return void updateHome('mine');
+        case 'sort-top':
+        case 'sort-up':
+        case 'sort-down': {
+            const card = actEl.closest('.nep-g-card');
+            const target = act === 'sort-top' ? card.parentElement.firstElementChild
+                : act === 'sort-up' ? card.previousElementSibling : card.nextElementSibling;
+            moveCard(card, target);
+            if (!actEl.disabled) actEl.focus({ preventScroll: true });
+            return;
+        }
         case 'heart':
         case 'roam': {
             if (state.busyPlay) return;
@@ -2265,11 +2405,12 @@ function onClick(e) {
             for (const key of HOME) updateHome(key);
             return void loadHome();
         case 'reload-playlists':
-            state.playlists = null;
+            state.playlists = state.rawPlaylists = null;
             state.playlistsError = '';
             showPlaylistsChange();
             return void loadPlaylists({ fresh: true });
         case 'refresh-playlists':
+            closeSheet();
             loadPlaylists({ fresh: true }).then((ok) => {
                 if (ok) toast('success', '歌单已刷新');
             });
@@ -2368,7 +2509,9 @@ function onClick(e) {
         case 'logout':
             api('logout').catch(() => { }).finally(() => {
                 state.account = null;
-                state.playlists = null;
+                state.playlists = state.rawPlaylists = null;
+                state.sorting = false;
+                state.filter = 'all';
                 state.playlist = null;
                 likes.reset();
                 state.home = { ...state.home, daily: null, dailyError: '', loadedAt: 0 };
@@ -2389,14 +2532,11 @@ function onClick(e) {
             });
             return;
         case 'float-reset': return void resetFloatPosition();
-        case 'server-restart': return void showServerUpdate('confirm');
-        case 'server-restart-cancel': return void showServerUpdate();
-        case 'server-restart-confirm': return void runServerRestart();
-        case 'log-refresh': return void renderBody();
+        case 'log-refresh': return void rerenderKeepScroll();
         case 'log-clear':
             clearLog();
             clearLoads();
-            return void renderBody();
+            return void rerenderKeepScroll();
         case 'shutdown':
             engine.stopAndClear();
             close();

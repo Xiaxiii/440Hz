@@ -126,11 +126,11 @@ const check = (cond, msg) => { console.log(`${cond ? 'PASS' : 'FAIL'} ${msg}`); 
   await page.waitForFunction(() => document.querySelector('#nep-panel')?.textContent.includes('测试用户'), null, { timeout: 15000 });
   check(true, '扫码登录流程完成，显示昵称');
 
-  // 登录后首页：居中的个人资料，下面是每日推荐和自己的歌单，没有推荐歌单和排行榜
+  // 登录后首页：横排账号栏，下面是每日推荐和自己的歌单，没有推荐歌单和排行榜
   await home();
   await page.waitForSelector('#nep-panel [data-act=play-daily]', { timeout: 10000 });
   await page.waitForSelector('#nep-panel [data-act=open-playlist]');
-  check(await page.$eval('#nep-panel .nep-profile', el => getComputedStyle(el).flexDirection === 'column'), '首页个人资料居中竖排');
+  check(await page.$eval('#nep-panel .nep-profile', el => el.classList.contains('nep-g-mast') && getComputedStyle(el).flexDirection === 'row'), '首页横排账号栏');
   check(await page.$('#nep-panel [data-sec=rec], #nep-panel [data-sec=top], #nep-panel .nep-tab') === null, '首页不再显示推荐歌单和排行榜');
   await page.screenshot({ path: OUT + '/3b-home.png' });
   await page.click('#nep-panel [data-act=heart]');
@@ -298,7 +298,7 @@ const check = (cond, msg) => { console.log(`${cond ? 'PASS' : 'FAIL'} ${msg}`); 
   const ours2 = reloadReqs.filter(isOurs).map(u => u.replace(B, ''));
   check(ours2.every(u => /manifest\.json|\/index\.js$/.test(u)), `有历史记录时启动也只请求这两个文件: ${JSON.stringify(ours2)}`);
   const fl = await page.evaluate(() => ({ title: document.querySelector('#nep-float .nep-title').textContent, sub: document.querySelector('#nep-float .nep-sub').textContent }));
-  check(fl.title === 'B' && fl.sub === '轻点 ▶ 继续播放', `恢复后悬浮胶囊: ${JSON.stringify(fl)}`);
+  check(fl.title === 'B' && fl.sub === '暂停中', `恢复后悬浮胶囊: ${JSON.stringify(fl)}`);
   await page.screenshot({ path: OUT + '/7-restored.png' });
   await page.click('#nep-float .nep-play');
   await page.waitForFunction(() => { const a = document.getElementById('nep-audio'); return a && a.src.includes('song12') && !a.paused; }, null, { timeout: 10000 });
@@ -307,7 +307,7 @@ const check = (cond, msg) => { console.log(`${cond ? 'PASS' : 'FAIL'} ${msg}`); 
   // ---------- 悬浮胶囊：拖动、点击打开面板 ----------
   const panelOpen = () => page.evaluate(() => !!document.querySelector('#nep-panel:not([hidden])'));
   const rectOf = () => page.$eval('#nep-float', el => { const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; });
-  // 刚点了继续播放，胶囊上的副标题从「轻点 ▶ 继续播放」换成歌手，宽度变了会重新居中：等它停稳再量起点
+  // 刚点了继续播放，胶囊上的副标题从「暂停中」换成歌手，宽度变了会重新居中：等它停稳再量起点
   let r0 = await rectOf();
   for (let k = 0; k < 20; k++) {
     await sleep(100);
@@ -389,13 +389,14 @@ const check = (cond, msg) => { console.log(`${cond ? 'PASS' : 'FAIL'} ${msg}`); 
   await page.waitForFunction(() => document.querySelector('#nep-panel [data-act=open-playlist] .nep-mine-sub')?.textContent.startsWith('3 首'), null, { timeout: 5000 });
   check(true, '歌单列表 3 首');
   const profile = await page.$eval('#nep-panel .nep-profile', el => el.textContent.replace(/\s+/g, ' ').trim());
-  check(profile.includes('测试用户') && profile.includes('测试简介') && profile.includes('广东'), `首页顶部显示昵称、简介、地区: ${profile}`);
+  check(profile.includes('测试用户') && profile.includes('测试简介') && !profile.includes('广东'), `首页顶部显示昵称、简介，隐藏地区: ${profile}`);
   setPlaylistVersion(2); // 在网易云 App 里加了一首
   const cached = await page.evaluate(async () => {
     const res = await fetch('/api/plugins/netease-player/playlists', { method: 'POST', headers: SillyTavern.getContext().getRequestHeaders(), body: '{}' });
     return (await res.json()).playlists[0].count;
   });
   check(cached === 3, `不带 fresh 时走插件缓存，仍是 ${cached} 首`);
+  await page.click('#nep-panel [data-act=home-more]');
   await page.click('#nep-panel [data-act=refresh-playlists]');
   await page.waitForFunction(() => document.querySelector('#nep-panel [data-act=open-playlist] .nep-mine-sub')?.textContent.startsWith('4 首'), null, { timeout: 5000 });
   check(true, '点「刷新」跳过缓存，歌单列表变成 4 首');
@@ -493,7 +494,10 @@ const check = (cond, msg) => { console.log(`${cond ? 'PASS' : 'FAIL'} ${msg}`); 
   const bigEnd = await page.evaluate(() => { const r = document.querySelectorAll('#nep-panel .nep-row'); return { rows: r.length, last: r[r.length - 1].querySelector('.nep-row-title').textContent, more: !!document.querySelector('#nep-panel .nep-more'), refresh: document.querySelector('[data-act=refresh-playlist]').disabled }; });
   check(bigEnd.rows === 500 && bigEnd.last === '测试歌曲 499' && !bigEnd.more && !bigEnd.refresh, `滑到底自动加载完 500 首: ${JSON.stringify(bigEnd)}`);
   await page.click('#nep-panel .nep-row[data-i="450"] .nep-row-main');
-  await page.waitForFunction(() => document.getElementById('nep-audio').src.includes('song1450'), null, { timeout: 10000 });
+  await page.waitForFunction(() => {
+    const audio = document.getElementById('nep-audio');
+    return audio.src.includes('song1450') && !audio.paused && audio.currentTime > 0;
+  }, null, { timeout: 10000 });
   check(true, '点第 451 首（后面批次里画出来的行）能播放');
 
   check(pageErrors.length === 0, `页面没有报错 ${JSON.stringify(pageErrors)}`);

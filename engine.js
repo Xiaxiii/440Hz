@@ -475,7 +475,7 @@ function onPlayRejected(error) {
     if (error?.name === 'AbortError') return;
     if (error?.name === 'NotAllowedError') {
         log('播放被系统拦截', '需要点一下');
-        miniBar.set({ needTap: true, playing: false, note: '点「继续播放」' });
+        miniBar.set({ needTap: true, playing: false, note: '' });
         emit();
         return;
     }

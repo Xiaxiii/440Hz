@@ -1,5 +1,5 @@
 // 网易云播放器 —— 启动时只运行这个文件：注册菜单项、监听生成事件、
-// 显示常驻入口（悬浮胶囊或迷你播放条）、在扩展设置面板里加一个条目。不发任何网络请求。
+// 显示常驻入口（悬浮胶囊或迷你播放条）、在扩展设置面板里加一个条目。不调用服务端插件接口。
 // 播放逻辑（engine.js）和界面（panel.js）在用户点开后才加载。
 
 const API_BASE = '/api/plugins/netease-player/';
@@ -15,6 +15,7 @@ const KEYS = {
     loads: 'nep:v1:loads',
 };
 const DEFAULT_SETTINGS = {
+    homeHero: 'daily',
     skipTrial: true,
     statusMinutes: 3,
     autoResume: true,
@@ -186,9 +187,21 @@ export const gen = {
     listeners: new Set(),
 };
 
-let genGotMessage = false;
 let genEndTimer = null;
 let genRevertTimer = null;
+let genWatchdog = 0;
+const GEN_SILENCE_MS = 20000;
+
+// 个别后端断流时没有结束事件。长时间没收到 token 且酒馆也已退出生成，才恢复面板。
+function checkGeneration() {
+    if (gen.state !== 'generating') return;
+    const remaining = GEN_SILENCE_MS - (Date.now() - gen.lastEventAt);
+    if (remaining <= 0 && document.body.dataset.generating !== 'true' && !document.getElementById('mes_stop')?.getClientRects().length) {
+        genFinish('ended');
+        return;
+    }
+    genWatchdog = setTimeout(checkGeneration, remaining > 0 ? remaining : GEN_SILENCE_MS);
+}
 
 // ---------- 卡顿自检：生成期间页面最长停顿多久、其中本扩展自己的代码占了多少 ----------
 
@@ -242,7 +255,7 @@ function perfStop() {
 /** 生成期间停用背景模糊：聊天文字每来一个字，模糊层就要整块重算一次。 */
 export function applyBusy() {
     const busy = gen.state === 'generating';
-    for (const id of ['nep-float', 'nep-bar', 'nep-panel']) document.getElementById(id)?.classList.toggle('nep-busy', busy);
+    for (const id of ['nep-float', 'nep-bar', 'nep-panel', 'nep-settings']) document.getElementById(id)?.classList.toggle('nep-busy', busy);
 }
 
 function notifyGen() {
@@ -271,7 +284,7 @@ function genStart(source) {
     clearTimeout(genEndTimer);
     if (gen.state === 'generating') return;
     gen.state = 'generating';
-    genGotMessage = false;
+    genWatchdog = setTimeout(checkGeneration, GEN_SILENCE_MS);
     perfStart();
     log('开始生成', source);
     setGenLabel('酒馆 · 正在生成…');
@@ -281,6 +294,7 @@ function genFinish(kind) {
     gen.lastEventAt = Date.now();
     clearTimeout(genEndTimer);
     if (gen.state === 'idle') return;
+    clearTimeout(genWatchdog);
     gen.state = 'idle';
     const labels = {
         done: '酒馆 · 回复已完成',
@@ -308,7 +322,7 @@ function bindGenerationEvents() {
     }));
 
     let tokenLogged = false;
-    eventSource.on(eventTypes.STREAM_TOKEN_RECEIVED, timed(() => {
+    eventSource.on(eventTypes.STREAM_TOKEN_RECEIVED, () => {
         gen.lastEventAt = Date.now();
         if (gen.state !== 'generating') {
             tokenLogged = false;
@@ -318,14 +332,13 @@ function bindGenerationEvents() {
             tokenLogged = true;
             log('收到流式 token');
         }
-    }));
+    });
 
     eventSource.on(eventTypes.MESSAGE_RECEIVED, timed((messageId, type) => {
         if (type === 'impersonate' || type === 'first_message') return;
         log('新消息', `#${messageId} ${type || ''}`);
         tokenLogged = false;
         if (gen.state === 'generating' || Date.now() - gen.lastEventAt < 5000) {
-            genGotMessage = true;
             gen.state = 'generating';
             genFinish('done');
         }
@@ -337,8 +350,8 @@ function bindGenerationEvents() {
         // 流式生成时 ENDED 会早于 MESSAGE_RECEIVED，稍等一下再判断
         clearTimeout(genEndTimer);
         genEndTimer = setTimeout(timed(() => {
-            if (gen.state === 'generating') genFinish(genGotMessage ? 'done' : 'ended');
-        }), 2000);
+            if (gen.state === 'generating') genFinish('ended');
+        }), 600);
     }));
 
     eventSource.on(eventTypes.GENERATION_STOPPED, timed(() => {
@@ -355,9 +368,9 @@ function bindGenerationEvents() {
             clearTimeout(genEndTimer);
             genEndTimer = setTimeout(timed(() => {
                 if (gen.state === 'generating' && document.body.dataset.generating !== 'true') {
-                    genFinish(genGotMessage ? 'done' : 'ended');
+                    genFinish('ended');
                 }
-            }), 4000);
+            }), 600);
         }
     })).observe(document.body, { attributes: true, attributeFilter: ['data-generating'] });
 
@@ -449,8 +462,16 @@ font-style:normal;font-weight:400;letter-spacing:0;word-spacing:0;text-shadow:no
 --nep-raise-3:rgba(118,118,128,.46);--nep-seg:rgba(99,99,102,.95);--nep-paper:#2c2c2e;--nep-accent:#ff5c52;--nep-on-accent:#fff;
 --nep-tint:rgba(255,92,82,.14);--nep-tint-2:rgba(255,92,82,.24);--nep-tint-ink:#ffb4ae;--nep-ok:#30d158;--nep-busy:#ff9f0a;
 --nep-shadow:0 12px 32px rgba(0,0,0,.4),0 2px 6px rgba(0,0,0,.25)}
-#nep-panel{--nep-glass:#f7f7f9}
-:root[data-nep-glass=dark] #nep-panel{--nep-glass:#222224}
+/* 酒馆快速模式会强制禁用背景模糊。面板和抽屉只在允许模糊且空闲时用半透明底。 */
+#nep-panel{--nep-base:#f8f9fb;--nep-glass:var(--nep-base);--nep-clear:rgba(249,250,252,.90);
+--nep-ink:#1c202a;--nep-ink-2:#656b79;--nep-raise:rgba(68,76,96,.075);--nep-raise-2:rgba(68,76,96,.14);
+--nep-line:rgba(32,39,59,.06);--nep-hover:#f3f4f8;--nep-accent:#cf3446;--nep-tint:#fce9ec;
+background:var(--nep-glass);box-shadow:0 20px 64px rgba(16,22,35,.22),0 2px 10px rgba(16,22,35,.09),inset 0 0 0 1px var(--nep-line)}
+#nep-panel::before{display:none}
+:root[data-nep-glass=dark] #nep-panel{--nep-base:#141519;--nep-glass:var(--nep-base);--nep-clear:rgba(20,21,25,.92);
+--nep-paper:#202228;--nep-ink:#f6f7fa;--nep-ink-2:#adb1be;--nep-raise:rgba(224,230,255,.085);
+--nep-raise-2:rgba(224,230,255,.16);--nep-line:rgba(255,255,255,.06);--nep-hover:#292b33;--nep-accent:#ff7080;--nep-on-accent:#221319}
+
 /* 液态玻璃是用户指定的样式 */
 .nep-glass{color:var(--nep-ink);
 /* taste-skill-ignore: 玻璃高光 */background:radial-gradient(130% 100% at 18% -24%,var(--nep-glint),rgba(255,255,255,0) 52%),
@@ -464,14 +485,14 @@ inset 0 -14px 24px -18px var(--nep-depth),var(--nep-shadow)}
 @supports ((-webkit-backdrop-filter:blur(1px)) or (backdrop-filter:blur(1px))){
 /* taste-skill-ignore: 用户指定的通透玻璃 */:root[data-nep-glassfx=clear] .nep-glass{-webkit-backdrop-filter:blur(var(--nep-blur)) saturate(1.9);backdrop-filter:blur(var(--nep-blur)) saturate(1.9)}
 :root[data-nep-glassfx=clear] #nep-float,:root[data-nep-glassfx=clear] #nep-bar{--nep-glass:rgba(255,255,255,.52);--nep-sheen:rgba(255,255,255,.6)}
-:root[data-nep-glassfx=clear] #nep-panel{--nep-glass:rgba(246,246,248,.78);--nep-blur:20px}
+:root[data-nep-glassfx=clear] body:not(.no-blur) #nep-panel:not(.nep-busy){--nep-glass:var(--nep-clear);--nep-blur:20px}
 :root[data-nep-glassfx=clear][data-nep-glass=dark] #nep-float,:root[data-nep-glassfx=clear][data-nep-glass=dark] #nep-bar{
 --nep-glass:rgba(40,40,44,.52);--nep-sheen:rgba(255,255,255,.1)}
-:root[data-nep-glassfx=clear][data-nep-glass=dark] #nep-panel{--nep-glass:rgba(30,30,32,.8)}}
+}
 /* 生成期间（.nep-busy）停用背景模糊，换成实色的底：聊天文字逐字刷新时不必每帧重算模糊 */
 :root :is(#nep-float,#nep-bar,#nep-panel).nep-busy{-webkit-backdrop-filter:none;backdrop-filter:none}
-:root[data-nep-glassfx=clear] :is(#nep-float,#nep-bar,#nep-panel).nep-busy{--nep-glass:#f8f8fa;--nep-sheen:rgba(255,255,255,.85)}
-:root[data-nep-glassfx=clear][data-nep-glass=dark] :is(#nep-float,#nep-bar,#nep-panel).nep-busy{--nep-glass:#222224;--nep-sheen:rgba(255,255,255,.13)}
+:root[data-nep-glassfx=clear] :is(#nep-float,#nep-bar).nep-busy{--nep-glass:#f8f8fa;--nep-sheen:rgba(255,255,255,.85)}
+:root[data-nep-glassfx=clear][data-nep-glass=dark] :is(#nep-float,#nep-bar).nep-busy{--nep-glass:#222224;--nep-sheen:rgba(255,255,255,.13)}
 #nep-bar[hidden],#nep-float[hidden]{display:none!important}
 .nep-art{flex:none;position:relative;display:grid;place-items:center;overflow:hidden;background:var(--nep-raise-2);color:var(--nep-ink-2)}
 /* 没有封面时不占位 */
@@ -506,7 +527,7 @@ box-sizing:border-box;padding:4px 3px 4px 5px;transition:opacity .2s ease}
 #nep-float .nep-compact .nep-art{width:30px;height:30px;border-radius:50%;font-size:12px}
 /* 没有封面时文字离左边缘太近，左右留白对不上：补到和右侧按键的留白相当 */
 #nep-float.nep-noart .nep-compact{padding-left:15px}
-#nep-float .nep-text{display:flex;flex-direction:column;justify-content:center;min-width:0;max-width:10.5em;height:32px}
+#nep-float .nep-text{display:flex;flex-direction:column;justify-content:center;min-width:56px;max-width:10.5em;height:32px}
 #nep-float .nep-title,#nep-float .nep-sub{overflow:hidden;text-overflow:ellipsis}
 #nep-float .nep-title{font-size:13px;font-weight:600;line-height:16px}
 #nep-float .nep-sub{font-size:11px;line-height:14px;color:var(--nep-ink-2)}
@@ -523,7 +544,7 @@ padding:18px 20px 10px;display:flex;flex-direction:column;white-space:nowrap;opa
 transition:opacity .12s ease,transform .4s var(--nep-spring)}
 #nep-float[data-state=mid] .nep-mid-inner{opacity:1;transform:none;transition:opacity .22s ease .05s,transform .46s var(--nep-spring)}
 .nep-wave{display:flex;align-items:center;gap:2px;flex:none;height:16px;align-self:flex-start;margin-top:4px}
-.nep-wave i{width:3px;height:16px;border-radius:2px;background:var(--nep-art-tint,#ff6b81);transform:scaleY(.3);
+.nep-wave i{width:3px;height:16px;border-radius:2px;background:#ff6b81;transform:scaleY(.3);
 animation:nep-wave .9s ease-in-out infinite alternate;animation-play-state:paused}
 .nep-wave i:nth-child(2){animation-duration:.62s;animation-delay:-.2s}
 .nep-wave i:nth-child(3){animation-duration:.78s;animation-delay:-.45s}
@@ -576,6 +597,35 @@ font-size:15px;cursor:pointer;pointer-events:auto;touch-action:manipulation;-web
 transition:background-color .15s ease,scale .15s ease}
 #nep-bar button:active{background:var(--nep-raise-2);scale:.92}
 #nep-bar .nep-resume{width:auto;padding:0 14px;border-radius:18px;background:var(--nep-raise-2);font:600 13px/1 inherit}
+/* 扩展抽屉自带配色，不改变酒馆其他抽屉。 */
+#nep-settings{--nep-s-bg:#f8f9fb;--nep-s-clear:rgba(249,250,252,.94);--nep-s-text:#1c202a;--nep-s-sub:#606777;--nep-s-accent:#c72f43;
+--nep-s-fill:rgba(68,76,96,.08);--nep-s-selected:#fff;--nep-s-on:white}
+:root[data-nep-glass=dark] #nep-settings{--nep-s-bg:#141519;--nep-s-clear:rgba(20,21,25,.94);--nep-s-text:#f6f7fa;--nep-s-sub:#adb1be;
+--nep-s-accent:#ff7080;--nep-s-fill:rgba(224,230,255,.09);--nep-s-selected:#40434e;--nep-s-on:#221319}
+#nep-settings .nep-s-body{padding:14px;background:var(--nep-s-bg);border-radius:18px;color:var(--nep-s-text);
+font:14px/1.45 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;text-align:left}
+@supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+:root[data-nep-glassfx=clear] body:not(.no-blur) #nep-settings:not(.nep-busy) .nep-s-body{background:var(--nep-s-clear);
+-webkit-backdrop-filter:blur(16px) saturate(1.4);backdrop-filter:blur(16px) saturate(1.4)}}
+#nep-settings .nep-s-body *{box-sizing:border-box;letter-spacing:normal;text-shadow:none;text-transform:none}
+#nep-settings .nep-s-body button{cursor:pointer;color:inherit;background:var(--nep-s-fill);border:0;box-shadow:none;
+font:inherit;font-weight:550;min-height:36px;margin:0;padding:6px 10px;border-radius:11px}
+#nep-settings .nep-s-body button:focus-visible{outline:2px solid var(--nep-s-accent)}
+#nep-settings .nep-s-body [data-act=open]{background:var(--nep-s-accent);color:var(--nep-s-on)}
+#nep-settings .nep-s-body [data-act=reset]{color:var(--nep-s-sub)}
+.nep-s-actions,.nep-update-actions{display:flex;gap:8px;flex-wrap:wrap}
+.nep-s-actions button{flex:1 0 auto}
+.nep-s-label{margin:14px 0 6px;font-weight:600}
+.nep-s-seg{display:flex;padding:3px;border-radius:13px;background:var(--nep-s-fill)}
+#nep-settings .nep-s-seg button{flex:1;padding:4px 2px;background:transparent;font-size:13px;color:var(--nep-s-sub)}
+#nep-settings .nep-s-seg button[aria-pressed=true]{color:var(--nep-s-text);background:var(--nep-s-selected);box-shadow:0 1px 4px rgba(0,0,0,.09)}
+#nep-settings .nep-s-native{position:absolute;clip-path:inset(50%);width:1px;height:1px;padding:0;overflow:hidden;white-space:nowrap}
+#nep-settings .nep-updates{padding:12px;background:var(--nep-s-fill);border-radius:14px}
+.nep-updates{font-size:13px;color:var(--nep-s-sub,var(--nep-ink-2));overflow-wrap:anywhere}
+.nep-updates [hidden]{display:none!important}
+.nep-update-actions,.nep-update-msg:not([hidden]){margin-top:10px}
+.nep-update-msg button{margin-top:6px!important;margin-right:6px!important}
+
 @media (prefers-reduced-motion:reduce){
 .nep-wave i{animation:none!important}
 #nep-float,#nep-float.nep-morph,.nep-compact,#nep-float .nep-mid,.nep-mid-inner{transition-duration:.01s!important}}
@@ -670,17 +720,21 @@ function watchTheme() {
     // 所以攒 400ms 只查一次；生成期间不查（聊天在逐字刷新），等生成结束再补
     // 换主题也可能改了顶栏高度：同一时机重量顶栏下沿，胶囊重新贴位
     let timer = 0;
+    let dirty = false;
     const recheck = () => {
-        if (timer) return;
+        dirty = true;
+        if (timer || gen.state === 'generating') return;
         timer = setTimeout(timed(() => {
             timer = 0;
-            if (gen.state === 'generating') return recheck();
+            if (gen.state === 'generating') return;
+            dirty = false;
             if (!settings.glass || settings.glass === 'auto') applyGlass();
             resetTopLine();
             const el = miniBar.float;
             if (el && !el.hidden && !el.classList.contains('nep-dragging')) placeFloat(el);
         }), 400);
     };
+    gen.listeners.add(() => { if (dirty && gen.state === 'idle') recheck(); });
     const observer = new MutationObserver(recheck);
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
     observer.observe(document.body, { attributes: true, attributeFilter: ['style', 'class'] });
@@ -1235,50 +1289,10 @@ async function toggleCurrentLike() {
     }
 }
 
-// 声波用封面的颜色：网易云的封面允许跨域读取时取最鲜艳的一块，读不到就用默认色
-let tintPic = '';
-function updateArtTint(el, pic) {
-    if (!pic || pic === tintPic || el.dataset.state !== 'mid') return;
-    tintPic = pic;
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-        try {
-            const c = document.createElement('canvas');
-            c.width = c.height = 12;
-            const g = c.getContext('2d', { willReadFrequently: true });
-            g.drawImage(img, 0, 0, 12, 12);
-            const d = g.getImageData(0, 0, 12, 12).data;
-            let best = null;
-            for (let i = 0; i < d.length; i += 4) {
-                const [h, sat, l] = rgbToHsl(d[i], d[i + 1], d[i + 2]);
-                const score = sat * (1 - Math.abs(l - 0.55) * 1.4);
-                if (!best || score > best.score) best = { h, sat, score };
-            }
-            const hue = Math.round(best.h * 360);
-            const s = Math.round(Math.max(0.55, best.sat) * 100);
-            el.style.setProperty('--nep-art-tint', best.sat < 0.12 ? '#fff' : `hsl(${hue} ${s}% 68%)`);
-        } catch {
-            el.style.removeProperty('--nep-art-tint');
-        }
-    };
-    img.onerror = () => el.style.removeProperty('--nep-art-tint');
-    img.src = `${pic}?param=24y24`;
-}
-
-function rgbToHsl(r, g, b) {
-    r /= 255; g /= 255; b /= 255;
-    const max = Math.max(r, g, b);
-    const min = Math.min(r, g, b);
-    const l = (max + min) / 2;
-    if (max === min) return [0, 0, l];
-    const d = max - min;
-    const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-    let h;
-    if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
-    else if (max === g) h = (b - r) / d + 2;
-    else h = (r - g) / d + 4;
-    return [h / 6, s, l];
+function floatSubtitle({ playing, note, artist }) {
+    if (gen.state === 'generating') return { text: '生成中', tone: 'gen' };
+    if (!playing) return { text: '暂停中', tone: '' };
+    return { text: gen.label || note || artist || '轻点展开', tone: toneOf(gen.label) };
 }
 
 /**
@@ -1334,8 +1348,8 @@ export const miniBar = {
             this.float.hidden = !showFloat;
             this.float.classList.toggle('nep-away', this.away);
         }
-        const select = document.getElementById('nep-settings-entry');
-        if (select) select.value = settings.entry;
+        syncDrawer();
+        applyBusy();
         this.render();
         if (showFloat) placeFloat(this.float);
     },
@@ -1353,8 +1367,8 @@ export const miniBar = {
         for (const el of [this.bar, this.float]) {
             if (!el || el.hidden) continue;
             const isFloat = el === this.float;
-            const note = isFloat && this.needTap ? '轻点 ▶ 继续播放' : this.note;
-            const subText = label || note || this.artist || (isFloat ? '轻点展开' : '点歌名打开播放器');
+            const { text: subText, tone: subTone } = isFloat ? floatSubtitle(this)
+                : { text: label || this.note || this.artist || '点歌名打开播放器', tone };
             const titleEl = el.querySelector('.nep-title');
             const sub = el.querySelector('.nep-sub');
             // 文字没变就不碰 DOM
@@ -1363,7 +1377,7 @@ export const miniBar = {
                 sub.textContent = subText;
                 if (isFloat) floatResized = true;
             }
-            setTone(sub, tone);
+            setTone(sub, subTone);
             setArt(el, this.pic);
             for (const glyph of el.querySelectorAll('.nep-glyph')) {
                 glyph.classList.toggle('fa-play', !this.playing);
@@ -1385,7 +1399,6 @@ export const miniBar = {
             like.classList.toggle('nep-on', liked);
             like.disabled = this.id == null;
             like.setAttribute('aria-label', liked ? '取消红心' : '红心');
-            updateArtTint(float, this.pic);
             if (midSub.textContent !== midText) midSub.textContent = midText;
             setTone(midSub, tone);
             syncMidNext(float);
@@ -1402,43 +1415,61 @@ export const ENTRY_OPTIONS = [['float', '悬浮胶囊（可拖动）'], ['bar', 
 export const GLASS_OPTIONS = [['auto', '跟随主题'], ['light', '浅色'], ['dark', '深色']];
 export const GLASSFX_OPTIONS = [['clear', '通透（毛玻璃）'], ['solid', '不透明']];
 
+const drawerOptions = {
+    entry: ['常驻入口', ENTRY_OPTIONS, ['悬浮胶囊', '迷你条', '关闭'], setEntry],
+    glassFx: ['玻璃质感', GLASSFX_OPTIONS, ['通透', '不透明'], setGlassFx],
+    glass: ['玻璃颜色', GLASS_OPTIONS, ['跟随主题', '浅色', '深色'], setGlass],
+};
+
+function syncDrawer() {
+    for (const key of Object.keys(drawerOptions)) {
+        const select = document.getElementById('nep-settings-' + key.toLowerCase());
+        if (!select) continue;
+        select.value = settings[key];
+        for (const button of select.parentElement.querySelectorAll('button')) {
+            button.setAttribute('aria-pressed', String(button.value === select.value));
+        }
+    }
+}
+
 function addSettingsDrawer() {
     const host = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
     if (!host || document.getElementById('nep-settings')) return;
-    const select = (id, options) => `<select id="${id}" class="text_pole">${options
-        .map(([v, text]) => `<option value="${v}">${text}</option>`).join('')}</select>`;
     const el = document.createElement('div');
     el.id = 'nep-settings';
     el.className = 'inline-drawer';
     el.innerHTML = `
         <div class="inline-drawer-toggle inline-drawer-header">
-            <b>网易云播放器 <small class="nep-ver"></small></b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+            <b>网易云播放器</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
         </div>
-        <div class="inline-drawer-content">
-            <div class="flex-container">
-                <div class="menu_button menu_button_icon" data-act="open"><i class="fa-solid fa-music"></i><span>打开播放器</span></div>
-                <div class="menu_button menu_button_icon" data-act="check" ${EXT_DIR ? '' : 'hidden'}><i class="fa-solid fa-rotate"></i><span>检查更新</span></div>
-                <div class="menu_button menu_button_icon" data-act="reset"><i class="fa-solid fa-arrows-to-dot"></i><span>悬浮胶囊回到顶部居中</span></div>
+        <div class="inline-drawer-content"><div class="nep-s-body">
+            <div class="nep-s-actions">
+                <button type="button" data-act="open">打开播放器</button>
+                <button type="button" data-act="reset">胶囊归位</button>
             </div>
-            <div class="nep-update-msg" hidden></div>
-            <label for="nep-settings-entry">常驻入口</label>${select('nep-settings-entry', ENTRY_OPTIONS)}
-            <label for="nep-settings-glass">玻璃颜色</label>${select('nep-settings-glass', GLASS_OPTIONS)}
-            <label for="nep-settings-glassfx">玻璃质感</label>${select('nep-settings-glassfx', GLASSFX_OPTIONS)}
-            <small>搜歌、歌单、扫码登录和其他设置在播放器右上角的「账号与设置」里。</small>
-        </div>`;
+            ${Object.entries(drawerOptions).map(([key, [label, options, names]]) => `
+                <div class="nep-s-label">${label}</div>
+                <div class="nep-s-seg" role="group" aria-label="${label}" data-key="${key}">
+                    ${options.map(([value], i) => `<button type="button" value="${value}">${names[i]}</button>`).join('')}
+                    <select class="nep-s-native" id="nep-settings-${key.toLowerCase()}" aria-label="${label}" tabindex="-1">
+                        ${options.map(([value, text]) => `<option value="${value}">${text}</option>`).join('')}
+                    </select>
+                </div>`).join('')}
+            <div class="nep-s-label">版本与更新</div>
+            ${updateControls()}
+        </div></div>`;
     host.appendChild(el);
-    const entry = el.querySelector('#nep-settings-entry');
-    entry.value = settings.entry;
-    entry.addEventListener('change', () => setEntry(entry.value));
-    const glass = el.querySelector('#nep-settings-glass');
-    glass.value = settings.glass;
-    glass.addEventListener('change', () => setGlass(glass.value));
-    const fx = el.querySelector('#nep-settings-glassfx');
-    fx.value = settings.glassFx;
-    fx.addEventListener('change', () => setGlassFx(fx.value));
+    syncDrawer();
+    for (const group of el.querySelectorAll('.nep-s-seg')) {
+        const set = drawerOptions[group.dataset.key][3];
+        group.addEventListener('click', e => {
+            if (e.target.matches('button')) set(e.target.value);
+        });
+        group.querySelector('select').addEventListener('change', e => set(e.target.value));
+    }
     el.querySelector('[data-act=open]').addEventListener('click', () => openPanel());
-    el.querySelector('[data-act=reset]').addEventListener('click', () => resetFloatPosition());
-    bindUpdater(el);
+    el.querySelector('[data-act=reset]').addEventListener('click', resetFloatPosition);
+    bindUpdater(el.querySelector('.nep-updates'), el.querySelector('.inline-drawer-toggle'));
 }
 
 // ---------- 检查更新 / 更新（用酒馆自带的扩展更新接口，和「管理扩展」里的更新按钮效果相同） ----------
@@ -1494,25 +1525,6 @@ async function extApi(path) {
     });
     if (!r.ok) throw new Error((await r.text().catch(() => '')) || `HTTP ${r.status}`);
     return r.json();
-}
-
-/**
- * 服务端插件的版本。0.5.3 起插件在 status 里报版本；更早的不报，
- * 就试一下 0.5 新增的接口（传一个不合法的 id，不会请求网易云）：返回 404 说明是 0.4 及以前。
- */
-async function serverVersion() {
-    try {
-        const data = await api('status');
-        if (data.pluginVersion) return data.pluginVersion;
-    } catch {
-        return '';
-    }
-    try {
-        await api('like', { id: 'x' });
-    } catch (error) {
-        return /404/.test(error.message) ? '0.4' : '0.5';
-    }
-    return '0.5';
 }
 
 // ---------- 服务端插件的更新 ----------
@@ -1607,92 +1619,93 @@ export function restartResultText(res, latest) {
     return '等了 3 分钟酒馆还没回来。请在服务器上执行 pm2 status、pm2 logs start 看看。';
 }
 
-function bindUpdater(el) {
-    const ver = el.querySelector('.nep-ver');
-    const msg = el.querySelector('.nep-update-msg');
-    const esc = (t) => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-    const button = (act, icon, text) => `<div class="menu_button menu_button_icon" data-act="${act}"><i class="fa-solid ${icon}"></i><span>${text}</span></div>`;
-    const say = (html) => {
-        msg.hidden = false;
-        msg.innerHTML = `<div class="flex-container alignItemsCenter">${html}</div>`;
-    };
-    manifestVersion(EXT_URL('manifest.json')).then((v) => {
-        runningVersion = v;
-        ver.textContent = v ? `v${v}` : '';
-    });
-    // 服务端插件落后时：能一键更新就给「重启酒馆并更新」按钮，否则说明怎么做
-    const serverNote = async (prefix = '') => {
+// 两处设置共用更新进度，切换页面不会丢掉更新结果或重复发起重启。
+let updateMessage = '';
+let updateBusy = false;
+let serverLabel = '读取中…';
+let frontVersion;
+
+export function updateControls() {
+    return `<div class="nep-updates">
+        <div>前端 <span class="nep-ver"></span>　服务端 <span class="nep-server-ver"></span></div>
+        <div class="nep-update-actions">
+            <button type="button" class="nep-btn nep-btn-sm" data-act="check" ${EXT_DIR ? '' : 'hidden'}>检查更新</button>
+            <button type="button" class="nep-btn nep-btn-sm" data-act="reload">刷新页面</button>
+        </div>
+        <div class="nep-update-msg" role="status" hidden></div>
+    </div>`;
+}
+
+function syncUpdates() {
+    for (const el of document.querySelectorAll('.nep-updates')) {
+        el.querySelector('.nep-ver').textContent = runningVersion || '未知';
+        el.querySelector('.nep-server-ver').textContent = serverLabel;
+        const msg = el.querySelector('.nep-update-msg');
+        msg.hidden = !updateMessage;
+        msg.innerHTML = updateMessage;
+    }
+}
+
+const updateButton = (act, text) => `<button type="button" class="nep-btn nep-btn-sm" data-act="${act}">${text}</button>`;
+
+function serverNotice(st) {
+    serverLabel = st.sv || (st.reachable ? '版本未知' : '未连接');
+    if (st.behind) return serverUpdateText(st) + (st.how === 'restart' ? updateButton('restart-server', '重启酒馆并更新') : '');
+    if (st.reachable && (!st.sv || versionLess(st.sv, SERVER_MIN))) return `请将服务端插件更新到 ${SERVER_MIN} 或以上版本。`;
+    return '';
+}
+
+export function bindUpdater(el, toggle) {
+    frontVersion ??= manifestVersion(EXT_URL('manifest.json')).then(v => { runningVersion = v; });
+    frontVersion.then(syncUpdates);
+    const inspect = async () => {
+        if (updateBusy) return;
         const st = await serverUpdateStatus();
-        if (!st.behind) return false;
-        say(`${prefix}${serverUpdateText(st)}${st.how === 'restart' ? button('restart-server', 'fa-power-off', '重启酒馆并更新') : ''}`);
-        return true;
+        if (updateBusy || !el.isConnected) return;
+        const note = serverNotice(st);
+        if (!updateMessage) updateMessage = note;
+        syncUpdates();
     };
-    // 展开条目时顺带看一眼服务端插件版本
-    let serverChecked = false;
-    el.querySelector('.inline-drawer-toggle').addEventListener('click', async () => {
-        if (serverChecked) return;
-        serverChecked = true;
-        const sv = await serverVersion();
-        if (await serverNote()) return;
-        if (sv && versionLess(sv, SERVER_MIN)) {
-            say(`服务端插件版本较旧（${esc(sv)}）。更新到 ${SERVER_MIN} 后首页显示个人简介与地区，收藏到歌单不再需要二次核对。按 README「升级到 0.6」在服务器上覆盖插件文件并重启酒馆。`);
+    if (toggle) toggle.addEventListener('click', inspect, { once: true });
+    else inspect();
+    el.addEventListener('click', async e => {
+        const act = e.target.closest('button')?.dataset.act;
+        if (!act || updateBusy) return;
+        if (act === 'reload') {
+            if (gen.state !== 'generating' || window.confirm('正在生成回复，刷新页面会中断生成。确定刷新吗？')) location.reload();
+            return;
         }
-    });
-    let busy = false;
-    msg.parentElement.addEventListener('click', async (e) => {
-        const b = e.target.closest('[data-act]');
-        const act = b?.dataset.act;
-        if (!['check', 'update', 'reload', 'restart-server', 'restart-confirm', 'restart-cancel'].includes(act)) return;
-        if (act === 'reload') return void location.reload();
-        if (act === 'restart-cancel') return void serverNote();
-        // 重启会打断所有人正在生成的回复：先确认一次
+        const say = html => { updateMessage = html; syncUpdates(); };
         if (act === 'restart-server') {
-            return void say(`重启期间（一般十几秒）搜歌、打开歌单会失败，正在生成的回复会中断。${button('restart-confirm', 'fa-power-off', '确认重启')}${button('restart-cancel', 'fa-xmark', '取消')}`);
+            say('重启会中断所有人正在生成的回复。' + updateButton('restart-confirm', '确认重启') + updateButton('restart-cancel', '取消'));
+            return;
         }
-        if (busy) return;
-        busy = true;
-        const icon = b.querySelector('i');
-        icon?.classList.add('fa-spin');
+        updateBusy = true;
         try {
-            if (act === 'check') {
-                say('正在检查更新…');
-                const v = await extApi('version');
-                const disk = await manifestVersion(EXT_URL('manifest.json'));
-                if (v.isUpToDate) {
-                    // 前端已是最新，但服务端可能还没跟上
-                    bundledServerPromise = null;
-                    if (await serverNote(`前端已是最新（${esc(disk || runningVersion)}）。`)) return;
-                    // 已经更新过但还没刷新页面：磁盘上的版本比正在运行的新
-                    say(disk && disk !== runningVersion
-                        ? `已是最新版本（${esc(disk)}），刷新页面后生效。${button('reload', 'fa-arrows-rotate', '刷新页面')}`
-                        : `已是最新版本（${esc(runningVersion || disk)}）。`);
-                } else {
-                    const branch = encodeURIComponent(v.currentBranchName || 'Golgi');
-                    const remote = await manifestVersion(`https://raw.githubusercontent.com/Xiaxiii/Golky-body/${branch}/manifest.json`);
-                    say(`检测到新版本${remote ? `（${esc(remote)}）` : ''}。${button('update', 'fa-download', '更新')}`);
-                }
+            if (act === 'restart-cancel') {
+                say(serverNotice(await serverUpdateStatus()));
             } else if (act === 'restart-confirm') {
                 say('正在重启酒馆…');
-                const res = await restartServer((sec) => say(`正在重启酒馆，等它重新起来…（${sec} 秒）`));
-                say(esc(restartResultText(res, await bundledServerVersion())) + (res.relogin ? button('reload', 'fa-arrows-rotate', '刷新页面') : ''));
-            } else if (act === 'update') {
-                say('正在更新…');
-                const v = await extApi('update');
+                const res = await restartServer(sec => say(`正在等待酒馆重启（${sec} 秒）`));
+                if (res.version) serverLabel = res.version;
+                say(escHtml(restartResultText(res, await bundledServerVersion())));
+            } else if (act === 'check' || act === 'update') {
+                say(act === 'check' ? '正在检查更新…' : '正在更新…');
+                const v = await extApi(act === 'check' ? 'version' : 'update');
                 const disk = await manifestVersion(EXT_URL('manifest.json'));
-                say(v.isUpToDate ? '已是最新版本。'
-                    : `已更新${disk ? `到 ${esc(disk)}` : ''}，刷新页面后生效。${button('reload', 'fa-arrows-rotate', '刷新页面')}`);
-                // 新版配套的服务端插件更高时，接着提示更新服务端（新版本号要刷新页面后才读得到，这里直接读磁盘上的）
+                let text;
+                if (act === 'check' && !v.isUpToDate) {
+                    text = '有可用的前端更新。' + updateButton('update', '更新');
+                } else if ((disk && disk !== runningVersion) || !v.isUpToDate) {
+                    text = `前端已更新${disk ? '到 ' + escHtml(disk) : ''}，刷新页面后生效。`;
+                } else text = '前端已是最新版本。';
                 bundledServerPromise = null;
-                const st = await serverUpdateStatus();
-                if (st.behind) {
-                    msg.insertAdjacentHTML('beforeend', `<div class="flex-container alignItemsCenter">${serverUpdateText(st)}${st.how === 'restart' ? button('restart-server', 'fa-power-off', '重启酒馆并更新') : ''}</div>`);
-                }
+                say(text + serverNotice(await serverUpdateStatus()));
             }
         } catch (error) {
-            say(`更新失败：${esc(String(error.message).slice(0, 200))}。可以在「管理扩展」里更新。`);
+            say(`操作失败：${escHtml(String(error.message).slice(0, 200))}。可在「管理扩展」里更新。`);
         } finally {
-            icon?.classList.remove('fa-spin');
-            busy = false;
+            updateBusy = false;
         }
     });
 }
@@ -1709,16 +1722,14 @@ export function setGlass(value) {
     settings.glass = value;
     saveSettings();
     applyGlass();
-    const select = document.getElementById('nep-settings-glass');
-    if (select) select.value = value;
+    syncDrawer();
 }
 
 export function setGlassFx(value) {
     settings.glassFx = value;
     saveSettings();
     applyGlass();
-    const select = document.getElementById('nep-settings-glassfx');
-    if (select) select.value = value;
+    syncDrawer();
 }
 
 export { KEYS };
@@ -1740,12 +1751,12 @@ function addMenuItem() {
 /** 恢复迷你播放条；返回一句说明，写进「页面加载」那条日志。 */
 function restoreMiniBar() {
     if (store.get(KEYS.silent)) {
-        miniBar.set({ title: '静音播放', artist: '', needTap: true, note: '点「继续播放」接着静音播放' });
+        miniBar.set({ title: '静音播放', artist: '', needTap: true, note: '' });
         return '上次在静音播放';
     }
     const now = store.get(KEYS.now);
     if (!now || !now.title) return '';
-    miniBar.set({ title: now.title, artist: now.artist || '', needTap: true, note: '点「继续播放」接着听' });
+    miniBar.set({ title: now.title, artist: now.artist || '', needTap: true, note: '' });
     return `播放进度保存于 ${minutesAgo(now.savedAt)}`;
 }
 

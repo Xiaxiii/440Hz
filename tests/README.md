@@ -14,7 +14,7 @@ mkdir -p plugins/netease-player/node_modules/@neteasecloudmusicapienhanced
 cp ../server/netease-player/* plugins/netease-player/
 cp -r ../tests/fake-ncm plugins/netease-player/node_modules/@neteasecloudmusicapienhanced/api
 mkdir -p public/scripts/extensions/third-party/netease-player
-cp ../manifest.json ../index.js ../engine.js ../panel.js public/scripts/extensions/third-party/netease-player/
+cp ../manifest.json ../index.js ../engine.js ../panel.js ../ui-helpers.js public/scripts/extensions/third-party/netease-player/
 # 也可以测「安装扩展」的 Git 安装：酒馆启动后 POST /api/extensions/install {"url": "<仓库地址>"}，
 # 本地仓库需要用 smart HTTP 提供（酒馆用 --depth=1 克隆，dumb HTTP 不支持）
 
@@ -24,13 +24,15 @@ mkdir -p /tmp/songs && (cd /tmp/songs && python3 /path/to/repo/tests/make-songs.
 # 4. 启动酒馆，再跑测试。NEP_FAKE_STATE 是替身和测试共用的文件，测试往里写数字来模拟「在网易云 App 里改了歌单」
 export NEP_FAKE_STATE=/tmp/nep-fake-state
 node server.js &
+node --test ../tests/ui-helpers.test.mjs
+PLAYWRIGHT=/path/to/playwright node ../tests/gallery.cjs  # 多歌单、排序与顶部卡片、浅深色、生成状态、模拟更新
 PLAYWRIGHT=/path/to/playwright node ../tests/e2e.cjs
 PLAYWRIGHT=/path/to/playwright node ../tests/dock.cjs   # 收纳球、魔棒菜单编排（脚本由测试注入）、胶囊拖动上限
 ```
 
 覆盖：首页静音保活、外部暂停恢复、手动暂停、心动推荐、漫游去重及相似歌曲续播、推荐耗尽、随机播放去重、单曲循环手动切歌、启动阶段的请求数、面板懒加载、搜索播放、换歌（胶囊下一首键、底部条左滑、「正在播放」的列表键进播放队列点歌、歌单行尾直接播放）、Media Session metadata、生成状态（事件和 `data-generating` 备用信号）、
-扫码登录流程、歌单播放全部、预取下一首后无静音直接切歌、取不到地址时跳过、暂停/继续/下一首、刷新后恢复队列并「继续播放」、
-悬浮胶囊（默认位置、鼠标和触摸拖动、位置保存、拖动不误触、轻点展开成播放卡片、卡片上的播放键和红心、点外面收回原位、卡片上打开完整面板、面板开着时让位）、扩展设置面板条目、常驻入口「关闭」和「停止并关闭」真正收起胶囊、首页（未登录提示登录，登录后居中的个人资料、每日推荐和我的歌单）、「正在播放」（只有封面和五个键、一屏放得下、顶栏静音键；歌词按时间高亮、封面下同一句、点封面切歌词页并居中当前句、「译」键、点歌词回封面；服务端歌词接口合并翻译、纯音乐、未收录）、手动安装时重启接口拒绝且不报成 Git 安装、触摸事件被拦时迷你播放条仍可点、操作单红心、收藏到歌单和从歌单删除（替身按真实接口包返回多包一层的结果；含重复收藏提示和真实失败）、歌单「刷新」跳过插件缓存、打开面板自动检查歌单更新、
+扫码登录流程、歌单播放全部、预取下一首后无静音直接切歌、取不到地址时跳过、暂停/继续/下一首、刷新后恢复队列，显示「暂停中」并可继续播放、
+悬浮胶囊（默认位置、鼠标和触摸拖动、位置保存、拖动不误触、轻点展开成播放卡片、卡片上的播放键和红心、点外面收回原位、卡片上打开完整面板、面板开着时让位）、扩展设置面板条目、常驻入口「关闭」和「停止并关闭」真正收起胶囊、首页（未登录提示登录，登录后的横排账号栏、每日推荐和歌单画廊）、「正在播放」（只有封面和五个键、一屏放得下、顶栏静音键；歌词按时间高亮、封面下同一句、点封面切歌词页并居中当前句、「译」键、点歌词回封面；服务端歌词接口合并翻译、纯音乐、未收录）、手动安装时重启接口拒绝且不报成 Git 安装、触摸事件被拦时迷你播放条仍可点、操作单红心、收藏到歌单和从歌单删除（替身按真实接口包返回多包一层的结果；含重复收藏提示和真实失败）、歌单「刷新」跳过插件缓存、打开面板自动检查歌单更新、
 常驻入口三种设置的切换和保存、500 首大歌单分批渲染和滑到底自动加载。每次跑之前删掉酒馆 `plugins/netease-player/data/` 并重启酒馆（清掉上次的登录和缓存）。
 
 iOS 后台行为（锁屏连续播放、锁屏刷新 metadata、提示音是否打断）只能在 iPhone 上实测，见根目录 README 的测试清单。
