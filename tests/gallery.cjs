@@ -36,10 +36,27 @@ const playlists = ['我喜欢的音乐', '湖畔散步', '夜行电台', '春日
             };
             await route.fulfill({ json: { ok: true, ids: [], ...data[api] } });
         });
-        const open = async () => {
+        const open = async (fromDrawer = false) => {
             await page.goto(base + '/');
             await page.waitForFunction(() => window.neteasePlayer, null, { timeout: 60000 });
-            await page.evaluate(() => window.neteasePlayer.openPanel());
+            if (fromDrawer) {
+                const drawer = page.locator('#nep-settings');
+                await page.locator('#extensions-settings-button .drawer-toggle').click();
+                await drawer.locator('.inline-drawer-header').click();
+                await drawer.locator('.nep-s-body').waitFor();
+                assert.equal(await drawer.locator('img').count(), 0);
+                assert.ok(await drawer.locator('.nep-updates').isHidden());
+                await drawer.locator('.nep-s-versions').click();
+                assert.ok(await drawer.locator('[data-act=check]').isVisible());
+                await drawer.locator('.nep-s-versions').click();
+                await drawer.locator('button[value=bar]').click();
+                assert.ok(await drawer.locator('[data-act=reset]').isDisabled());
+                await drawer.locator('button[value=float]').click();
+                await drawer.locator('[data-act=reset]').click();
+                await drawer.locator('[data-act=open]').click();
+                await page.locator('#rm_extensions_block.openDrawer').waitFor({ state: 'detached' });
+                console.log('PASS 扩展列表原生折叠、版本展开、入口切换和打开播放器');
+            } else await page.evaluate(() => window.neteasePlayer.openPanel());
             await page.waitForSelector('.nep-g-card[data-pid]');
             await page.waitForTimeout(500);
         };
@@ -52,7 +69,7 @@ const playlists = ['我喜欢的音乐', '湖畔散步', '夜行电台', '春日
             if (out) await page.locator('#nep-panel').screenshot({ path: out + '/gallery-' + name + '.png' });
         };
         const setColor = color => page.locator(`#nep-settings [data-key=glass] button[value=${color}]`).evaluate(el => el.click());
-        await open();
+        await open(true);
         assert.equal(await page.locator('#nep-settings .nep-s-seg').count(), 3);
         await setColor('light');
         await page.evaluate(() => document.body.classList.add('no-blur'));

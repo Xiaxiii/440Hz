@@ -597,30 +597,61 @@ font-size:15px;cursor:pointer;pointer-events:auto;touch-action:manipulation;-web
 transition:background-color .15s ease,scale .15s ease}
 #nep-bar button:active{background:var(--nep-raise-2);scale:.92}
 #nep-bar .nep-resume{width:auto;padding:0 14px;border-radius:18px;background:var(--nep-raise-2);font:600 13px/1 inherit}
-/* 扩展抽屉自带配色，不改变酒馆其他抽屉。 */
-#nep-settings{--nep-s-bg:#f8f9fb;--nep-s-clear:rgba(249,250,252,.94);--nep-s-text:#1c202a;--nep-s-sub:#606777;--nep-s-accent:#c72f43;
---nep-s-fill:rgba(68,76,96,.08);--nep-s-selected:#fff;--nep-s-on:white}
-:root[data-nep-glass=dark] #nep-settings{--nep-s-bg:#141519;--nep-s-clear:rgba(20,21,25,.94);--nep-s-text:#f6f7fa;--nep-s-sub:#adb1be;
---nep-s-accent:#ff7080;--nep-s-fill:rgba(224,230,255,.09);--nep-s-selected:#40434e;--nep-s-on:#221319}
-#nep-settings .nep-s-body{padding:14px;background:var(--nep-s-bg);border-radius:18px;color:var(--nep-s-text);
-font:14px/1.45 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;text-align:left}
+/* 外层标题、箭头和开合动画由酒馆控制。按扩展栏的实际宽度排版。 */
+#nep-settings{--nep-s-bg:#f8f9fb;--nep-s-clear:rgba(249,250,252,.94);--nep-s-text:#21232b;--nep-s-sub:#545a65;
+--nep-s-fill:#eaecef;--nep-s-selected:white;--nep-s-line:rgba(28,32,42,.09);--nep-s-accent:#d72c40;--nep-s-focus:#c72f43}
+:root[data-nep-glass=dark] #nep-settings{--nep-s-bg:#141519;--nep-s-clear:rgba(20,21,25,.94);--nep-s-text:#f6f6fa;--nep-s-sub:#c2c5d0;
+--nep-s-fill:#25272e;--nep-s-selected:#424550;--nep-s-line:rgba(255,255,255,.1);--nep-s-focus:#ff8090}
+#nep-settings .nep-s-body{container-type:inline-size;margin:0 0 6px;padding:0 16px;background:var(--nep-s-bg);border-radius:16px;
+color:var(--nep-s-text);font:14px/1.45 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+text-align:left;text-indent:0;word-spacing:normal}
 @supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
 :root[data-nep-glassfx=clear] body:not(.no-blur) #nep-settings:not(.nep-busy) .nep-s-body{background:var(--nep-s-clear);
 -webkit-backdrop-filter:blur(16px) saturate(1.4);backdrop-filter:blur(16px) saturate(1.4)}}
 #nep-settings .nep-s-body *{box-sizing:border-box;letter-spacing:normal;text-shadow:none;text-transform:none}
-#nep-settings .nep-s-body button{cursor:pointer;color:inherit;background:var(--nep-s-fill);border:0;box-shadow:none;
-font:inherit;font-weight:550;min-height:36px;margin:0;padding:6px 10px;border-radius:11px}
-#nep-settings .nep-s-body button:focus-visible{outline:2px solid var(--nep-s-accent)}
-#nep-settings .nep-s-body [data-act=open]{background:var(--nep-s-accent);color:var(--nep-s-on)}
-#nep-settings .nep-s-body [data-act=reset]{color:var(--nep-s-sub)}
-.nep-s-actions,.nep-update-actions{display:flex;gap:8px;flex-wrap:wrap}
-.nep-s-actions button{flex:1 0 auto}
-.nep-s-label{margin:14px 0 6px;font-weight:600}
-.nep-s-seg{display:flex;padding:3px;border-radius:13px;background:var(--nep-s-fill)}
-#nep-settings .nep-s-seg button{flex:1;padding:4px 2px;background:transparent;font-size:13px;color:var(--nep-s-sub)}
-#nep-settings .nep-s-seg button[aria-pressed=true]{color:var(--nep-s-text);background:var(--nep-s-selected);box-shadow:0 1px 4px rgba(0,0,0,.09)}
-#nep-settings .nep-s-native{position:absolute;clip-path:inset(50%);width:1px;height:1px;padding:0;overflow:hidden;white-space:nowrap}
-#nep-settings .nep-updates{padding:12px;background:var(--nep-s-fill);border-radius:14px}
+#nep-settings .nep-s-body button{display:inline-flex;align-items:center;justify-content:center;gap:7px;cursor:pointer;color:inherit;
+background:none;border:0;box-shadow:none;filter:none;font:inherit;min-height:36px;min-width:0;margin:0;padding:0;border-radius:9px;
+touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+#nep-settings .nep-s-body button:focus-visible{outline:2px solid var(--nep-s-focus);outline-offset:2px}
+#nep-settings .nep-s-body button:disabled{opacity:.45;cursor:default}
+#nep-settings .nep-s-body button:active:not(:disabled){opacity:.8}
+#nep-settings .nep-s-icon{display:block;flex:none;width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.75;
+stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+#nep-settings :is(.nep-s-actions,.nep-s-row){display:flex;align-items:center;justify-content:space-between;gap:10px}
+#nep-settings .nep-s-actions{padding:14px 0;color:var(--nep-s-sub);font-size:13px}
+#nep-settings .nep-s-actions [data-act=open]{background:var(--nep-s-accent);color:white;font-weight:600;font-size:14px;
+padding:0 18px;min-height:38px;border-radius:22px}
+#nep-settings [data-act=open] .nep-s-icon{width:14px;fill:currentColor}
+#nep-settings .nep-s-rows{padding:5px 0;border-block:1px solid var(--nep-s-line)}
+#nep-settings .nep-s-row{min-height:55px}
+#nep-settings .nep-s-label{display:flex;align-items:center;gap:9px;font-weight:550;white-space:nowrap}
+#nep-settings .nep-s-label .nep-s-icon{color:var(--nep-s-sub)}
+#nep-settings .nep-s-seg{display:flex;flex:0 1 260px;padding:3px;border-radius:12px;background:var(--nep-s-fill)}
+#nep-settings .nep-s-seg button{flex:1;min-height:34px;font-size:13px;gap:5px;color:var(--nep-s-sub);white-space:nowrap}
+#nep-settings .nep-s-seg .nep-s-icon{width:15px;height:15px}
+#nep-settings .nep-s-seg button[aria-pressed=true]{color:var(--nep-s-text);font-weight:600;background:var(--nep-s-selected);
+box-shadow:0 1px 4px rgba(0,0,0,.11),0 0 0 1px rgba(0,0,0,.02)}
+#nep-settings .nep-s-body .nep-s-versions{width:100%;min-height:50px;font-size:13px;color:var(--nep-s-sub)}
+#nep-settings .nep-s-version{margin-left:auto;font:500 12px system-ui,sans-serif}
+#nep-settings .nep-s-versions[aria-expanded=true] .nep-s-icon:last-child{transform:rotate(90deg)}
+#nep-settings .nep-updates{padding-bottom:14px}
+#nep-settings .nep-updates button{background:var(--nep-s-fill);padding:0 12px}
+#nep-settings .nep-s-body [hidden]{display:none!important}
+@media (hover:hover){
+#nep-settings .nep-s-body button:hover:not(:disabled,[aria-pressed=true],[data-act=open]){color:var(--nep-s-focus)}
+#nep-settings .nep-s-actions [data-act=open]:hover{filter:brightness(1.08)}}
+@container(max-width:340px){
+#nep-settings .nep-s-label{font-size:13px;gap:6px}
+#nep-settings .nep-s-seg .nep-s-icon{display:none}
+#nep-settings .nep-s-seg button{font-size:12px}}
+@container(max-width:274px){
+#nep-settings .nep-s-label .nep-s-icon{display:none}
+#nep-settings .nep-s-actions [data-act=open]{padding:0 12px;font-size:13px}}
+@container(max-width:229px){
+#nep-settings .nep-s-row{flex-direction:column;align-items:stretch;gap:5px;padding:6px 0}
+#nep-settings .nep-s-seg{flex-basis:auto}
+#nep-settings .nep-s-actions{flex-wrap:wrap}}
+.nep-update-actions{display:flex;gap:8px;flex-wrap:wrap}
 .nep-updates{font-size:13px;color:var(--nep-s-sub,var(--nep-ink-2));overflow-wrap:anywhere}
 .nep-updates [hidden]{display:none!important}
 .nep-update-actions,.nep-update-msg:not([hidden]){margin-top:10px}
@@ -1415,21 +1446,52 @@ export const ENTRY_OPTIONS = [['float', '悬浮胶囊（可拖动）'], ['bar', 
 export const GLASS_OPTIONS = [['auto', '跟随主题'], ['light', '浅色'], ['dark', '深色']];
 export const GLASSFX_OPTIONS = [['clear', '通透（毛玻璃）'], ['solid', '不透明']];
 
+// 小图标沿用文字颜色，无需加载封面、字体或其他外部资源。
+const drawerPaths = {
+    play: 'M5 4Q5 2 7 3L21 11Q23 12 21 13L7 21Q5 22 5 20Z',
+    reset: 'M12 4.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 1 0 0-15M12 2v4m0 12v4M2 12h4m12 0h4M12 11v2',
+    entry: 'M6 4h12q4 0 4 4v8q0 4-4 4H6q-4 0-4-4V8q0-4 4-4ZM10 8h4a2 2 0 0 1 0 4h-4a2 2 0 0 1 0-4Z',
+    glass: 'M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18ZM12 3v18',
+    glassFx: 'm2 8 10-5 10 5-10 5zM2.5 12l9.5 5 9.5-5m-19 4 9.5 5 9.5-5',
+    light: 'M12 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5',
+    dark: 'M21 14A9 9 0 0 1 10 3a9.2 9.2 0 1 0 11 11Z',
+    update: 'M20 5v5h-5m-11 9v-5h5M20 10A8.2 8.2 0 0 0 5 7M4 14a8.2 8.2 0 0 0 15 3',
+    next: 'm9 5 7 7-7 7',
+};
+
+function drawerIcon(key) {
+    return drawerPaths[key] ? `<svg class="nep-s-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="${drawerPaths[key]}"/></svg>` : '';
+}
+
 const drawerOptions = {
-    entry: ['常驻入口', ENTRY_OPTIONS, ['悬浮胶囊', '迷你条', '关闭'], setEntry],
-    glassFx: ['玻璃质感', GLASSFX_OPTIONS, ['通透', '不透明'], setGlassFx],
-    glass: ['玻璃颜色', GLASS_OPTIONS, ['跟随主题', '浅色', '深色'], setGlass],
+    entry: { label: '常驻入口', items: ENTRY_OPTIONS, names: ['悬浮胶囊', '迷你条', '关闭'], set: setEntry },
+    glass: { label: '外观模式', items: GLASS_OPTIONS, names: ['跟随', '浅色', '深色'], set: setGlass },
+    glassFx: { label: '背景质感', items: GLASSFX_OPTIONS, names: ['通透', '不透明'], set: setGlassFx },
 };
 
 function syncDrawer() {
-    for (const key of Object.keys(drawerOptions)) {
-        const select = document.getElementById('nep-settings-' + key.toLowerCase());
-        if (!select) continue;
-        select.value = settings[key];
-        for (const button of select.parentElement.querySelectorAll('button')) {
-            button.setAttribute('aria-pressed', String(button.value === select.value));
+    const el = document.getElementById('nep-settings');
+    if (!el) return;
+    el.querySelector('[data-act=reset]').disabled = settings.entry !== 'float';
+    for (const group of el.querySelectorAll('.nep-s-seg')) {
+        const value = settings[group.dataset.key];
+        group.querySelector('select').value = value;
+        for (const button of group.querySelectorAll('button')) {
+            button.setAttribute('aria-pressed', String(button.value === value));
         }
     }
+}
+
+function drawerRow([key, { label, items, names }]) {
+    return `<div class="nep-s-row">
+        <div class="nep-s-label">${drawerIcon(key)}${label}</div>
+        <div class="nep-s-seg" role="group" aria-label="${label}" data-key="${key}">
+            ${items.map(([value, title], i) => `<button type="button" value="${value}" title="${title}">${drawerIcon(value)}${names[i]}</button>`).join('')}
+            <select hidden id="nep-settings-${key.toLowerCase()}" aria-label="${label}">
+                ${items.map(([value, text]) => `<option value="${value}">${text}</option>`).join('')}
+            </select>
+        </div>
+    </div>`;
 }
 
 function addSettingsDrawer() {
@@ -1444,32 +1506,42 @@ function addSettingsDrawer() {
         </div>
         <div class="inline-drawer-content"><div class="nep-s-body">
             <div class="nep-s-actions">
-                <button type="button" data-act="open">打开播放器</button>
-                <button type="button" data-act="reset">胶囊归位</button>
+                <button type="button" data-act="open">${drawerIcon('play')}打开播放器</button>
+                <button type="button" data-act="reset" title="悬浮胶囊回到顶部居中">${drawerIcon('reset')}胶囊归位</button>
             </div>
-            ${Object.entries(drawerOptions).map(([key, [label, options, names]]) => `
-                <div class="nep-s-label">${label}</div>
-                <div class="nep-s-seg" role="group" aria-label="${label}" data-key="${key}">
-                    ${options.map(([value], i) => `<button type="button" value="${value}">${names[i]}</button>`).join('')}
-                    <select class="nep-s-native" id="nep-settings-${key.toLowerCase()}" aria-label="${label}" tabindex="-1">
-                        ${options.map(([value, text]) => `<option value="${value}">${text}</option>`).join('')}
-                    </select>
-                </div>`).join('')}
-            <div class="nep-s-label">版本与更新</div>
+            <div class="nep-s-rows">${Object.entries(drawerOptions).map(drawerRow).join('')}</div>
+            <button type="button" class="nep-s-versions" aria-expanded="false" aria-controls="nep-drawer-updates">
+                ${drawerIcon('update')}版本与更新<span class="nep-s-version"></span>${drawerIcon('next')}
+            </button>
             ${updateControls()}
         </div></div>`;
+    const versions = el.querySelector('.nep-s-versions');
+    const updates = el.querySelector('.nep-updates');
+    updates.id = versions.getAttribute('aria-controls');
+    updates.hidden = true;
+    versions.addEventListener('click', () => {
+        updates.hidden = !updates.hidden;
+        versions.setAttribute('aria-expanded', String(!updates.hidden));
+        if (!updates.hidden) updates.scrollIntoView({ block: 'nearest' });
+    });
     host.appendChild(el);
     syncDrawer();
     for (const group of el.querySelectorAll('.nep-s-seg')) {
-        const set = drawerOptions[group.dataset.key][3];
+        const { set } = drawerOptions[group.dataset.key];
         group.addEventListener('click', e => {
-            if (e.target.matches('button')) set(e.target.value);
+            const button = e.target.closest('button');
+            if (button) set(button.value);
         });
         group.querySelector('select').addEventListener('change', e => set(e.target.value));
     }
-    el.querySelector('[data-act=open]').addEventListener('click', () => openPanel());
+    el.querySelector('[data-act=open]').addEventListener('click', () => {
+        // 酒馆顶栏的扩展列表会盖住播放器，使用原生开关收起未固定的列表。
+        const list = el.closest('#rm_extensions_block.openDrawer:not(.pinnedOpen)');
+        list?.parentElement.querySelector(':scope > .drawer-toggle')?.click();
+        openPanel();
+    });
     el.querySelector('[data-act=reset]').addEventListener('click', resetFloatPosition);
-    bindUpdater(el.querySelector('.nep-updates'), el.querySelector('.inline-drawer-toggle'));
+    bindUpdater(updates, el.querySelector('.inline-drawer-toggle'));
 }
 
 // ---------- 检查更新 / 更新（用酒馆自带的扩展更新接口，和「管理扩展」里的更新按钮效果相同） ----------
@@ -1637,6 +1709,8 @@ export function updateControls() {
 }
 
 function syncUpdates() {
+    const version = document.querySelector('#nep-settings .nep-s-version');
+    if (version) version.textContent = runningVersion ? 'v' + runningVersion : '';
     for (const el of document.querySelectorAll('.nep-updates')) {
         el.querySelector('.nep-ver').textContent = runningVersion || '未知';
         el.querySelector('.nep-server-ver').textContent = serverLabel;
