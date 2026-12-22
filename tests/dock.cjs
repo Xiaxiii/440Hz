@@ -55,6 +55,16 @@ const FAKE_BALL = () => {
   const state = () => page.evaluate(() => JSON.parse(localStorage.getItem('kfc:v1:dock') || '{}'));
   const topLine = () => page.$eval('#top-settings-holder', e => e.getBoundingClientRect().bottom);
 
+  // 从浏览器读取实际注册选项，排除酒馆和其它扩展的事件。
+  const cdp = await ctx.newCDPSession(page);
+  const snapListeners = async () => {
+    const { result } = await cdp.send('Runtime.evaluate', { expression: 'window', objectGroup: 'snap' });
+    const { listeners } = await cdp.send('DOMDebugger.getEventListeners', { objectId: result.objectId });
+    await cdp.send('Runtime.releaseObjectGroup', { objectGroup: 'snap' });
+    return listeners.filter(l => l.useCapture && l.handler?.description?.includes('function onSnapPress('));
+  };
+  check((await snapListeners()).length === 0, '无吸附项时没有全局吸附监听');
+
   // ---------- 悬浮胶囊拖动上限 ----------
   const c = await page.$eval('#nep-float .nep-info', e => { const r = e.getBoundingClientRect(); return [r.left + 10, r.top + r.height / 2]; });
   await page.mouse.move(c[0], c[1]);
@@ -133,6 +143,22 @@ const FAKE_BALL = () => {
   // ---------- 收纳球：点选收纳 ----------
   await page.tap('#kfc-handle');
   await sleep(200);
+  const blur = await page.evaluate(() => {
+    const { body } = document;
+    const read = () => ['kfc-handle', 'kfc-panel'].map(id => getComputedStyle(document.getElementById(id)).backdropFilter);
+    const fast = body.classList.contains('no-blur');
+    body.classList.remove('no-blur');
+    const normal = read();
+    body.dataset.generating = 'true';
+    const busy = read();
+    delete body.dataset.generating;
+    body.classList.add('no-blur');
+    const quick = read();
+    body.classList.toggle('no-blur', fast);
+    return { normal, busy, quick };
+  });
+  check(blur.normal.every(v => v.includes('blur')) && [...blur.busy, ...blur.quick].every(v => v === 'none'),
+    `生成与快速模式停用把手及面板毛玻璃 ${JSON.stringify(blur)}`);
   await page.tap('#kfc-panel [data-act=pick]');
   await sleep(200);
   const ball = await page.$eval('.mcd-ball', b => { const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
@@ -163,6 +189,44 @@ const FAKE_BALL = () => {
   await page.tap('#chat', { position: { x: 100, y: 450 } });
   await sleep(200);
   check(await page.$eval('.mcd-ball', b => getComputedStyle(b).visibility === 'hidden'), '「唤出」：点别处后自动隐去');
+
+  // ---------- 吸附 ----------
+  const setDisplay = async mode => {
+    await page.tap('#kfc-handle');
+    await page.tap('#kfc-panel [data-act=manage]');
+    await page.tap(`#kfc-panel [data-i="0"][data-show="${mode}"]`);
+    await page.keyboard.press('Escape');
+    await sleep(400);
+  };
+  // 窄屏下把手也在右边中部，吸附前先错开两者的触摸区域。
+  await page.$eval('.mcd-ball', el => { el.style.top = '210px'; });
+  await setDisplay('snap');
+  const active = await snapListeners();
+  check(active.length === 10 && active.some(l => l.type === 'touchstart' && l.passive)
+    && active.every(l => l.type === 'touchstart' || !l.passive), '吸附开启后仅 touchstart 使用被动捕获');
+  const ballPoint = () => page.$eval('.mcd-ball', el => {
+    const r = el.getBoundingClientRect();
+    return [(Math.max(0, r.left) + Math.min(innerWidth, r.right)) / 2, r.top + r.height / 2];
+  });
+  const clicks = await page.evaluate(() => window.__ballClicks);
+  await page.touchscreen.tap(...await ballPoint());
+  await page.waitForSelector('.mcd-ball.kfc-snap-open');
+  await sleep(350);
+  check(await page.evaluate(() => window.__ballClicks) === clicks, '轻点吸附球只滑出，不误触原功能');
+  await page.touchscreen.tap(...await ballPoint());
+  check(await page.evaluate(() => window.__ballClicks) === clicks + 1, '滑出后再次点击触发原功能');
+  await page.waitForSelector('.mcd-ball.kfc-snap-open', { state: 'detached', timeout: 6000 });
+  await sleep(350);
+  const [x, y] = await ballPoint();
+  check(x > 350, '无操作 4 秒后自动缩回右侧');
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(45, 380, { steps: 12 });
+  await page.mouse.up();
+  await sleep(350);
+  check((await state()).items[0].snap.side === 'left' && (await ballPoint())[0] < 30, '拖动吸附球换边');
+  await setDisplay('stow');
+  check((await snapListeners()).length === 0, '移除最后一个吸附项后卸载全局监听');
 
   // ---------- 拾取 z-index 最大、挂在 <html> 下、按下即打开的悬浮球 ----------
   await page.evaluate(() => {

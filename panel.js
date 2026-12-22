@@ -3,7 +3,7 @@
 import {
     api, store, settings, saveSettings, getLog, clearLog, getLoads, clearLoads, gen, miniBar, resetFloatPosition, likes,
     setEntry, setGlass, setGlassFx, ENTRY_OPTIONS, GLASS_OPTIONS, GLASSFX_OPTIONS,
-    unlock, isUnlocked, SERVER_MIN, versionLess, applyBusy, getAudio,
+    unlock, isUnlocked, SERVER_MIN, versionLess, applyBusy, getAudio, timed,
     updateControls, bindUpdater,
 } from './index.js';
 import { normalizeHeroSlot, resolveHeroPlaylist, applyPlaylistOrder, movePlaylistInOrder, filterPlaylists, samePlaylists } from './ui-helpers.js';
@@ -194,8 +194,8 @@ background:var(--nep-raise);cursor:pointer;overflow:hidden;touch-action:pan-y;us
 opacity:0;transition:opacity 1.1s ease;animation:nep-drift 26s ease-in-out infinite alternate;animation-play-state:paused;will-change:transform}
 /* 两张图交替：新封面加载好后淡入，旧的淡出，换歌时底色不闪黑 */
 .nep-np-bg img.nep-show{opacity:1}
-#nep-panel.nep-np-live .nep-np-bg img{animation-play-state:running}
-#nep-panel.nep-busy .nep-np-bg img{animation:none}
+#nep-panel[data-nep-live] .nep-np-bg img{animation-play-state:running}
+#nep-panel[data-nep-busy] .nep-np-bg img{animation:none}
 @keyframes nep-drift{from{transform:scale(1) rotate(0)}to{transform:scale(1.14) rotate(8deg) translate3d(3%,-2%,0)}}
 /* 浅色舞台用瓷白蒙层，深色舞台保留封面氛围。 */
 .nep-np-bg::after{content:"";position:absolute;inset:0;background:linear-gradient(rgba(248,249,251,.76),rgba(248,249,251,.97))}
@@ -651,7 +651,7 @@ export function open(target) {
     unsubscribe = engine.onChange(onEngineChange);
     gen.listeners.add(renderNow);
     clearInterval(progressTimer);
-    progressTimer = setInterval(renderProgress, 1000);
+    progressTimer = setInterval(timed(renderProgress), 1000);
     const pushed = !!target && target !== view().view;
     if (pushed) {
         pushView(target);
@@ -696,10 +696,10 @@ export function close() {
     clearTimeout(closeTimer);
     clearTimeout(lyric.timer);
     endScrub(false);
-    closeTimer = setTimeout(() => {
+    closeTimer = setTimeout(timed(() => {
         root.hidden = true;
         root.classList.remove('nep-closing');
-    }, 160);
+    }), 160);
 }
 
 // ---------- 页面栈 ----------
@@ -1253,7 +1253,7 @@ function renderNow() {
     if (np) {
         np.classList.toggle('nep-playing', !!playing);
         np.classList.toggle('nep-empty', !t && !s.silent);
-        root.classList.toggle('nep-np-live', !!playing);
+        root.toggleAttribute('data-nep-live', !!playing);
         // 顶栏写正在放的歌单名，背景用小尺寸封面铺满
         top.querySelector('h1').textContent = (!s.silent && s.source?.name) || TITLES.now;
         setBg(t?.pic ? art(t.pic, 32) : '');
@@ -1474,7 +1474,7 @@ function syncLyric(instant = false) {
     if (s.playing && next && !document.hidden) {
         const rate = getAudio().playbackRate || 1;
         const wait = ((next.t - now) * 1000) / rate;
-        lyric.timer = setTimeout(syncLyric, Math.min(1000, Math.max(40, wait + 16)));
+        lyric.timer = setTimeout(timed(syncLyric), Math.min(1000, Math.max(40, wait + 16)));
     }
 }
 
@@ -1584,7 +1584,7 @@ function startScrub() {
 
 function armScrubEnd() {
     clearTimeout(lyric.scrubTimer);
-    lyric.scrubTimer = setTimeout(() => endScrub(true), lyric.touching ? 4000 : 2500);
+    lyric.scrubTimer = setTimeout(timed(() => endScrub(true)), lyric.touching ? 4000 : 2500);
 }
 
 function endScrub(scrollBack) {
@@ -1679,7 +1679,7 @@ function onSwipeEnd(e) {
     unlock();
     el.style.transform = `translate3d(${forward ? -120 : 120}px,0,0)`;
     el.style.opacity = '0';
-    setTimeout(() => {
+    setTimeout(timed(() => {
         if (forward) engine.next();
         else engine.prev(false);
         // 新歌从另一侧滑进来
@@ -1689,7 +1689,7 @@ function onSwipeEnd(e) {
         el.style.transition = 'transform .28s var(--nep-ease-out),opacity .2s ease';
         el.style.transform = '';
         el.style.opacity = '';
-    }, 150);
+    }), 150);
 }
 
 // ---------- 操作单：下一首播放、加到队列、红心、收藏到歌单、从歌单删除、移出队列 ----------
@@ -1719,7 +1719,7 @@ function closeSheet(immediate = false) {
         return;
     }
     scrim.classList.add('nep-leaving');
-    setTimeout(() => scrim.remove(), 170);
+    setTimeout(timed(() => scrim.remove()), 170);
 }
 
 /**
@@ -2191,7 +2191,7 @@ async function startQr() {
 
 function pollQr(key) {
     clearTimeout(qrTimer);
-    qrTimer = setTimeout(async () => {
+    qrTimer = setTimeout(timed(async () => {
         const qr = state.qr;
         if (!qr || qr.key !== key) return;
         if (Date.now() - qr.startedAt > 5 * 60 * 1000) {
@@ -2232,7 +2232,7 @@ function pollQr(key) {
             if (status) status.textContent = `状态：${qr.message}`;
         }
         pollQr(key);
-    }, 2000);
+    }), 2000);
 }
 
 function copyText(text) {

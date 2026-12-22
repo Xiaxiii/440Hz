@@ -71,10 +71,10 @@ export function log(name, detail = '') {
         logEntries.splice(0, logEntries.length - LOG_LIMIT);
     }
     if (!logSaveTimer) {
-        logSaveTimer = setTimeout(() => {
+        logSaveTimer = setTimeout(timed(() => {
             logSaveTimer = null;
             store.set(KEYS.log, logEntries);
-        }, 2000);
+        }), 2000);
     }
 }
 
@@ -187,6 +187,8 @@ export const gen = {
     listeners: new Set(),
 };
 
+let ignoredGen = false;
+let lastFinishKind = '';
 let genEndTimer = null;
 let genRevertTimer = null;
 let genWatchdog = 0;
@@ -200,30 +202,27 @@ function checkGeneration() {
         genFinish('ended');
         return;
     }
-    genWatchdog = setTimeout(checkGeneration, remaining > 0 ? remaining : GEN_SILENCE_MS);
+    genWatchdog = setTimeout(timed(checkGeneration), remaining > 0 ? remaining : GEN_SILENCE_MS);
 }
 
 // ---------- 卡顿自检：生成期间页面最长停顿多久、其中本扩展自己的代码占了多少 ----------
 
-const perf = { own: 0, depth: 0, stall: 0, last: 0, timer: 0, startedAt: 0 };
+const perf = {
+    own: 0, depth: 0, callbackAt: 0, stall: 0, stallAt: 0,
+    wasHidden: false, bg: false, last: 0, timer: 0, startedAt: 0,
+};
 const STALL_TICK = 200;
 
-/** 给入口函数计时（事件回调、观察器回调）。嵌套调用只算最外层。 */
+/** 只累计最外层回调的同步部分。 */
 export function timed(fn) {
     return function (...args) {
-        if (perf.depth++) {
-            try {
-                return fn.apply(this, args);
-            } finally {
-                perf.depth--;
-            }
-        }
-        const t = performance.now();
+        if (perf.depth === 0) perf.callbackAt = performance.now();
+        perf.depth++;
         try {
             return fn.apply(this, args);
         } finally {
             perf.depth--;
-            perf.own += performance.now() - t;
+            if (!perf.depth && perf.timer) perf.own += performance.now() - perf.callbackAt;
         }
     };
 }
@@ -231,31 +230,50 @@ export function timed(fn) {
 function perfStart() {
     perf.own = 0;
     perf.stall = 0;
+    perf.stallAt = 0;
+    perf.wasHidden = document.hidden;
+    perf.bg = document.hidden;
     perf.startedAt = perf.last = performance.now();
+    if (perf.depth) perf.callbackAt = perf.startedAt;
     clearInterval(perf.timer);
-    // 定时器本该每 200ms 触发一次，晚了多少就是主线程被占了多久；页面在后台时浏览器会降频，不计
-    perf.timer = setInterval(() => {
-        const now = performance.now();
-        if (!document.hidden) perf.stall = Math.max(perf.stall, now - perf.last - STALL_TICK);
-        perf.last = now;
-    }, STALL_TICK);
+    perf.timer = setInterval(perfSample, STALL_TICK);
+}
+
+function perfSample() {
+    const now = performance.now();
+    const hidden = document.hidden;
+    if (!hidden && !perf.wasHidden) {
+        const gap = now - perf.last - STALL_TICK;
+        if (gap > perf.stall) {
+            perf.stall = gap;
+            perf.stallAt = now - perf.startedAt;
+        }
+    }
+    if (hidden) perf.bg = true;
+    perf.wasHidden = hidden;
+    perf.last = now;
 }
 
 function perfStop() {
+    if (!perf.timer) return '';
     clearInterval(perf.timer);
     perf.timer = 0;
-    if (!perf.startedAt) return '';
-    const now = performance.now();
-    if (!document.hidden) perf.stall = Math.max(perf.stall, now - perf.last - STALL_TICK);
-    const text = `${((now - perf.startedAt) / 1000).toFixed(1)} 秒，页面最长停顿 ${Math.max(0, Math.round(perf.stall))} ms，本扩展占用 ${Math.round(perf.own)} ms`;
+    perfSample();
+    // 结算时最外层事件尚未返回，补上这一段，避免漏掉收尾刷新。
+    if (perf.depth) perf.own += perf.last - perf.callbackAt;
+    const seconds = ((perf.last - perf.startedAt) / 1000).toFixed(1);
+    const stall = Math.round(perf.stall);
+    const peak = stall ? `（约 ${(perf.stallAt / 1000).toFixed(1)}s 处）` : '';
     perf.startedAt = 0;
-    return text;
+    return `${seconds} 秒，页面最长停顿 ${stall} ms${peak}，本扩展占用 ${Math.round(perf.own)} ms${perf.bg ? '，含后台切换' : ''}`;
 }
 
 /** 生成期间停用背景模糊：聊天文字每来一个字，模糊层就要整块重算一次。 */
 export function applyBusy() {
     const busy = gen.state === 'generating';
-    for (const id of ['nep-float', 'nep-bar', 'nep-panel', 'nep-settings']) document.getElementById(id)?.classList.toggle('nep-busy', busy);
+    for (const id of ['nep-float', 'nep-bar', 'nep-panel', 'nep-settings']) {
+        document.getElementById(id)?.toggleAttribute('data-nep-busy', busy);
+    }
 }
 
 function notifyGen() {
@@ -274,7 +292,7 @@ function setGenLabel(label, revertMs = 0) {
     gen.label = label;
     clearTimeout(genRevertTimer);
     if (label && revertMs > 0) {
-        genRevertTimer = setTimeout(() => setGenLabel(null), revertMs);
+        genRevertTimer = setTimeout(timed(() => setGenLabel(null)), revertMs);
     }
     notifyGen();
 }
@@ -283,19 +301,15 @@ function genStart(source) {
     gen.lastEventAt = Date.now();
     clearTimeout(genEndTimer);
     if (gen.state === 'generating') return;
+    lastFinishKind = '';
     gen.state = 'generating';
-    genWatchdog = setTimeout(checkGeneration, GEN_SILENCE_MS);
+    genWatchdog = setTimeout(timed(checkGeneration), GEN_SILENCE_MS);
     perfStart();
     log('开始生成', source);
     setGenLabel('酒馆 · 正在生成…');
 }
 
-function genFinish(kind) {
-    gen.lastEventAt = Date.now();
-    clearTimeout(genEndTimer);
-    if (gen.state === 'idle') return;
-    clearTimeout(genWatchdog);
-    gen.state = 'idle';
+const showFinish = timed((kind) => {
     const labels = {
         done: '酒馆 · 回复已完成',
         stopped: '酒馆 · 已停止生成',
@@ -303,8 +317,18 @@ function genFinish(kind) {
     };
     const visible = document.visibilityState === 'visible';
     const revertMs = visible ? 8000 : Math.max(1, Number(settings.statusMinutes) || 3) * 60 * 1000;
-    log('生成结束', [kind, perfStop()].filter(Boolean).join(' · '));
+    lastFinishKind = kind;
     setGenLabel(labels[kind] || labels.ended, revertMs);
+});
+
+function genFinish(kind) {
+    gen.lastEventAt = Date.now();
+    clearTimeout(genEndTimer);
+    if (gen.state === 'idle') return;
+    clearTimeout(genWatchdog);
+    gen.state = 'idle';
+    showFinish(kind);
+    log('生成结束', [kind, perfStop()].filter(Boolean).join(' · '));
 }
 
 /** 最近一段时间内有没有生成相关的动静（用于判断音乐是不是被提示音打断）。 */
@@ -317,12 +341,15 @@ function bindGenerationEvents() {
     const ignoredTypes = new Set(['quiet']);
 
     eventSource.on(eventTypes.GENERATION_STARTED, timed((type, _options, dryRun) => {
-        if (dryRun || ignoredTypes.has(type)) return;
+        if (dryRun) return;
+        ignoredGen = ignoredTypes.has(type);
+        if (ignoredGen) return;
         genStart(`事件 ${type || 'normal'}`);
     }));
 
     let tokenLogged = false;
-    eventSource.on(eventTypes.STREAM_TOKEN_RECEIVED, () => {
+    eventSource.on(eventTypes.STREAM_TOKEN_RECEIVED, timed(() => {
+        if (ignoredGen) return;
         gen.lastEventAt = Date.now();
         if (gen.state !== 'generating') {
             tokenLogged = false;
@@ -332,19 +359,22 @@ function bindGenerationEvents() {
             tokenLogged = true;
             log('收到流式 token');
         }
-    });
+    }));
 
     eventSource.on(eventTypes.MESSAGE_RECEIVED, timed((messageId, type) => {
-        if (type === 'impersonate' || type === 'first_message') return;
+        if (ignoredGen || type === 'quiet' || type === 'impersonate' || type === 'first_message') return;
         log('新消息', `#${messageId} ${type || ''}`);
         tokenLogged = false;
-        if (gen.state === 'generating' || Date.now() - gen.lastEventAt < 5000) {
-            gen.state = 'generating';
+        if (gen.state === 'generating') {
             genFinish('done');
+        } else if (lastFinishKind === 'ended' && Date.now() - gen.lastEventAt < 5000) {
+            // 消息迟到只更新文案，不重复结算，也不覆盖手动停止。
+            showFinish('done');
         }
     }));
 
     eventSource.on(eventTypes.GENERATION_ENDED, timed(() => {
+        ignoredGen = false;
         log('事件 generation_ended');
         if (gen.state !== 'generating') return;
         // 流式生成时 ENDED 会早于 MESSAGE_RECEIVED，稍等一下再判断
@@ -355,6 +385,7 @@ function bindGenerationEvents() {
     }));
 
     eventSource.on(eventTypes.GENERATION_STOPPED, timed(() => {
+        ignoredGen = false;
         log('事件 generation_stopped');
         genFinish('stopped');
     }));
@@ -362,9 +393,12 @@ function bindGenerationEvents() {
     // 备用信号：酒馆在生成期间会给 body 加 data-generating
     new MutationObserver(timed(() => {
         const generating = document.body.dataset.generating === 'true';
-        if (generating && gen.state === 'idle') {
-            genStart('界面状态');
-        } else if (!generating && gen.state === 'generating') {
+        if (generating) {
+            if (!ignoredGen && gen.state === 'idle') genStart('界面状态');
+            return;
+        }
+        ignoredGen = false;
+        if (gen.state === 'generating') {
             clearTimeout(genEndTimer);
             genEndTimer = setTimeout(timed(() => {
                 if (gen.state === 'generating' && document.body.dataset.generating !== 'true') {
@@ -374,12 +408,20 @@ function bindGenerationEvents() {
         }
     })).observe(document.body, { attributes: true, attributeFilter: ['data-generating'] });
 
-    document.addEventListener('visibilitychange', () => {
+    document.addEventListener('visibilitychange', timed(() => {
+        if (perf.timer) {
+            if (document.hidden) perfSample();
+            else {
+                // 后台可能完全不触发定时器，从切回前台的时刻重新采样。
+                perf.last = performance.now();
+                perf.wasHidden = false;
+            }
+        }
         log(document.visibilityState === 'visible' ? '回到页面' : '离开页面');
         if (document.visibilityState === 'visible' && gen.label && gen.state === 'idle') {
             setGenLabel(gen.label, 3000);
         }
-    });
+    }));
     window.addEventListener('pageshow', (e) => {
         if (e.persisted) log('页面从缓存恢复');
     });
@@ -485,14 +527,14 @@ inset 0 -14px 24px -18px var(--nep-depth),var(--nep-shadow)}
 @supports ((-webkit-backdrop-filter:blur(1px)) or (backdrop-filter:blur(1px))){
 /* taste-skill-ignore: 用户指定的通透玻璃 */:root[data-nep-glassfx=clear] .nep-glass{-webkit-backdrop-filter:blur(var(--nep-blur)) saturate(1.9);backdrop-filter:blur(var(--nep-blur)) saturate(1.9)}
 :root[data-nep-glassfx=clear] #nep-float,:root[data-nep-glassfx=clear] #nep-bar{--nep-glass:rgba(255,255,255,.52);--nep-sheen:rgba(255,255,255,.6)}
-:root[data-nep-glassfx=clear] body:not(.no-blur) #nep-panel:not(.nep-busy){--nep-glass:var(--nep-clear);--nep-blur:20px}
+:root[data-nep-glassfx=clear] body:not(.no-blur) #nep-panel:not([data-nep-busy]){--nep-glass:var(--nep-clear);--nep-blur:20px}
 :root[data-nep-glassfx=clear][data-nep-glass=dark] #nep-float,:root[data-nep-glassfx=clear][data-nep-glass=dark] #nep-bar{
 --nep-glass:rgba(40,40,44,.52);--nep-sheen:rgba(255,255,255,.1)}
 }
-/* 生成期间（.nep-busy）停用背景模糊，换成实色的底：聊天文字逐字刷新时不必每帧重算模糊 */
-:root :is(#nep-float,#nep-bar,#nep-panel).nep-busy{-webkit-backdrop-filter:none;backdrop-filter:none}
-:root[data-nep-glassfx=clear] :is(#nep-float,#nep-bar).nep-busy{--nep-glass:#f8f8fa;--nep-sheen:rgba(255,255,255,.85)}
-:root[data-nep-glassfx=clear][data-nep-glass=dark] :is(#nep-float,#nep-bar).nep-busy{--nep-glass:#222224;--nep-sheen:rgba(255,255,255,.13)}
+/* 生成期间（[data-nep-busy]）停用背景模糊，换成实色的底：聊天文字逐字刷新时不必每帧重算模糊 */
+:root :is(#nep-float,#nep-bar,#nep-panel)[data-nep-busy]{-webkit-backdrop-filter:none;backdrop-filter:none}
+:root[data-nep-glassfx=clear] :is(#nep-float,#nep-bar)[data-nep-busy]{--nep-glass:#f8f8fa;--nep-sheen:rgba(255,255,255,.85)}
+:root[data-nep-glassfx=clear][data-nep-glass=dark] :is(#nep-float,#nep-bar)[data-nep-busy]{--nep-glass:#222224;--nep-sheen:rgba(255,255,255,.13)}
 #nep-bar[hidden],#nep-float[hidden]{display:none!important}
 .nep-art{flex:none;position:relative;display:grid;place-items:center;overflow:hidden;background:var(--nep-raise-2);color:var(--nep-ink-2)}
 /* 没有封面时不占位 */
@@ -606,7 +648,7 @@ transition:background-color .15s ease,scale .15s ease}
 color:var(--nep-s-text);font:14px/1.45 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;
 text-align:left;text-indent:0;word-spacing:normal}
 @supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
-:root[data-nep-glassfx=clear] body:not(.no-blur) #nep-settings:not(.nep-busy) .nep-s-body{background:var(--nep-s-clear);
+:root[data-nep-glassfx=clear] body:not(.no-blur) #nep-settings:not([data-nep-busy]) .nep-s-body{background:var(--nep-s-clear);
 -webkit-backdrop-filter:blur(16px) saturate(1.4);backdrop-filter:blur(16px) saturate(1.4)}}
 #nep-settings .nep-s-body *{box-sizing:border-box;letter-spacing:normal;text-shadow:none;text-transform:none}
 #nep-settings .nep-s-body button{display:inline-flex;align-items:center;justify-content:center;gap:7px;cursor:pointer;color:inherit;
@@ -1076,7 +1118,7 @@ export function expandFloat(focus = false) {
     miniBar.render();
     renderMidProgress();
     clearInterval(midTimer);
-    midTimer = setInterval(renderMidProgress, 1000);
+    midTimer = setInterval(timed(renderMidProgress), 1000);
     document.addEventListener('pointerdown', onOutsidePointer, true);
     if (focus) el.querySelector('.nep-mid-play').focus({ preventScroll: true });
 }
@@ -1095,7 +1137,7 @@ export function collapseFloat() {
     const c = compactRect(el);
     el.style.clipPath = clipTo(c, cardRect || layoutMid(el));
     clearTimeout(morphEnd);
-    morphEnd = setTimeout(() => {
+    morphEnd = setTimeout(timed(() => {
         if (el.dataset.state !== 'compact') return;
         el.classList.remove('nep-morph', 'nep-card');
         el.style.width = '';
@@ -1107,7 +1149,7 @@ export function collapseFloat() {
         requestAnimationFrame(() => requestAnimationFrame(() => {
             if (!el.classList.contains('nep-card')) el.style.clipPath = '';
         }));
-    }, MORPH_MS);
+    }), MORPH_MS);
 }
 
 const escHtml = (t) => String(t ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -1879,17 +1921,17 @@ function trackLife() {
     const life = { start: Date.now(), beat: Date.now(), hidden: document.hidden, hiddenAt: document.hidden ? Date.now() : 0, closed: false };
     const save = () => store.set(KEYS.life, life);
     save();
-    setInterval(() => {
+    setInterval(timed(() => {
         life.beat = Date.now();
         save();
-    }, LIFE_BEAT);
-    document.addEventListener('visibilitychange', () => {
+    }), LIFE_BEAT);
+    document.addEventListener('visibilitychange', timed(() => {
         if (document.hidden) flushLog();
         life.hidden = document.hidden;
         life.hiddenAt = document.hidden ? Date.now() : 0;
         life.beat = Date.now();
         save();
-    });
+    }));
     const flushLog = () => {
         if (!logSaveTimer) return;
         clearTimeout(logSaveTimer);

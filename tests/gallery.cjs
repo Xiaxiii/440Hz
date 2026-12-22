@@ -144,8 +144,8 @@ const playlists = ['我喜欢的音乐', '湖畔散步', '夜行电台', '春日
         await page.evaluate(() => window.neteasePlayer.openPanel('now'));
         assert.equal(await page.$eval('.nep-np-toggle', el => getComputedStyle(el).backgroundColor), 'rgb(28, 32, 42)');
         await page.evaluate(() => SillyTavern.getContext().eventSource.emit('generation_started', 'normal', {}, false));
-        await page.waitForSelector('#nep-panel.nep-busy');
-        await page.waitForSelector('#nep-panel.nep-busy', { state: 'detached', timeout: 25000 });
+        await page.waitForSelector('#nep-panel[data-nep-busy]');
+        await page.waitForSelector('#nep-panel[data-nep-busy]', { state: 'detached', timeout: 25000 });
         console.log('PASS 模拟更新、刷新拦截和缺失结束事件后的自动恢复');
         assert.deepEqual(errors, []);
         console.log('PASS 筛选、快捷播放、置顶、拖拽、顺序持久化与重置、单列和顶部卡片');

@@ -161,7 +161,7 @@ background:var(--SmartThemeBlurTintColor,rgba(40,40,44,.6));color:var(--SmartThe
 box-shadow:0 2px 10px rgba(0,0,0,.18);touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;
 -webkit-tap-highlight-color:transparent;transition:opacity .2s ease,transform .28s cubic-bezier(.2,.9,.3,1.15),border-radius .2s ease}
 @supports ((-webkit-backdrop-filter:blur(1px)) or (backdrop-filter:blur(1px))){
-#kfc-handle,#kfc-panel{-webkit-backdrop-filter:blur(var(--SmartThemeBlurStrength,10px));backdrop-filter:blur(var(--SmartThemeBlurStrength,10px))}}
+body:not(.no-blur):not([data-generating=true]) :is(#kfc-handle,#kfc-panel){-webkit-backdrop-filter:blur(var(--SmartThemeBlurStrength,10px));backdrop-filter:blur(var(--SmartThemeBlurStrength,10px))}}
 #kfc-handle[data-side=right]{border-right:0;border-radius:12px 0 0 12px}
 #kfc-handle[data-side=left]{border-left:0;border-radius:0 12px 12px 0}
 #kfc-handle.kfc-drag{transition:opacity .2s ease;border-radius:12px;border:1px solid var(--SmartThemeBorderColor,rgba(128,128,128,.4));opacity:1}
@@ -290,16 +290,22 @@ function applyStow() {
     }
     if (!dockOn) {
         style.textContent = '';
+        bindSnap(false);
         return;
     }
     const hide = '{visibility:hidden!important;opacity:0!important;pointer-events:none!important;clip-path:inset(50%)!important}';
     const rules = [];
+    let hasSnap = false;
     for (const it of prefs.items) {
         if (!validSelector(it.sel)) continue;
         if (it.show === 'stow') rules.push(`${it.sel}:not(.kfc-peek)${hide}`);
-        else if (it.show === 'snap') rules.push(snapRule(it));
+        else if (it.show === 'snap') {
+            hasSnap = true;
+            rules.push(snapRule(it));
+        }
     }
     style.textContent = rules.join('\n');
+    bindSnap(hasSnap);
 }
 
 // ---------- 吸附 ----------
@@ -468,10 +474,15 @@ function initSnap(it) {
         : { side: 'right', y: 0.6 };
 }
 
+let snapBound = false;
+
 function bindSnap(on) {
+    if (on === snapBound) return;
+    snapBound = on;
     for (const t of SNAP_TYPES) {
-        if (on) window.addEventListener(t, onSnapPress, { capture: true, passive: false });
-        else window.removeEventListener(t, onSnapPress, { capture: true, passive: false });
+        const options = { capture: true, passive: t === 'touchstart' };
+        if (on) window.addEventListener(t, onSnapPress, options);
+        else window.removeEventListener(t, onSnapPress, options);
     }
     if (on) return;
     closeSnap();
@@ -1026,10 +1037,10 @@ function startPick() {
         }
     };
     const TYPES = ['pointerdown', 'pointerup', 'pointercancel', 'mousedown', 'mouseup', 'click', 'dblclick', 'touchstart', 'touchend', 'contextmenu'];
-    for (const t of TYPES) window.addEventListener(t, block, { capture: true, passive: false });
+    for (const t of TYPES) window.addEventListener(t, block, { capture: true, passive: t === 'touchstart' });
     const finish = () => {
         stopPick = null;
-        for (const t of TYPES) window.removeEventListener(t, block, { capture: true, passive: false });
+        for (const t of TYPES) window.removeEventListener(t, block, { capture: true, passive: t === 'touchstart' });
         document.removeEventListener('keydown', onKey2, true);
         overlay.remove();
         box.remove();
@@ -1300,10 +1311,7 @@ window.__kfcDock = { token: TOKEN, destroy };
 injectStyle();
 document.addEventListener('click', swallowGhostClick, true);
 applyStow();
-if (dockOn) {
-    createHandle();
-    bindSnap(true);
-}
+if (dockOn) createHandle();
 if (menuOn) waitForMenu();
 
 })(W, W.document);

@@ -105,9 +105,19 @@ const check = (cond, msg) => { console.log(`${cond ? 'PASS' : 'FAIL'} ${msg}`); 
   check(artist === '酒馆 · 回复已完成', `完成后 artist=${artist}`);
   const floatSub = await page.$eval('#nep-float .nep-sub', el => el.textContent);
   check(floatSub === '酒馆 · 回复已完成', `悬浮胶囊显示 ${floatSub}`);
-  // quiet 生成不算
+  const entry = ours.find(url => url.endsWith('/index.js'));
+  const finishes = () => page.evaluate(async url =>
+    (await import(url)).getLog().filter(e => e.name === '生成结束').map(e => e.detail), entry);
+  // quiet 可能也会让酒馆设置 data-generating。试算不应清掉 quiet 标记。
   await page.evaluate(() => SillyTavern.getContext().eventSource.emit('generation_started', 'quiet', {}, false));
-  // 备用信号：body data-generating
+  await page.evaluate(() => SillyTavern.getContext().eventSource.emit('generation_started', 'normal', {}, true));
+  await page.evaluate(() => { document.body.dataset.generating = 'true'; });
+  await sleep(100);
+  check(await page.evaluate(() => navigator.mediaSession.metadata?.artist !== '酒馆 · 正在生成…'
+    && !document.querySelector('[data-nep-busy]')), 'quiet 即使设置生成标记也不启动计时');
+  await page.evaluate(async () => { delete document.body.dataset.generating; await Promise.resolve(); });
+
+  // 独立的界面信号仍可启动和结束生成。
   await page.evaluate(() => { document.body.dataset.generating = 'true'; });
   await sleep(200);
   artist = await page.evaluate(() => navigator.mediaSession.metadata?.artist);
@@ -116,6 +126,22 @@ const check = (cond, msg) => { console.log(`${cond ? 'PASS' : 'FAIL'} ${msg}`); 
   await sleep(4500);
   artist = await page.evaluate(() => navigator.mediaSession.metadata?.artist);
   check(artist === '酒馆 · 生成已结束', `备用信号结束 artist=${artist}`);
+
+  const beforeLate = await finishes();
+  await page.evaluate(() => SillyTavern.getContext().eventSource.emit('message_received', 4, 'normal'));
+  check(await page.evaluate(() => navigator.mediaSession.metadata?.artist === '酒馆 · 回复已完成')
+    && beforeLate.at(-1)?.startsWith('ended · ') && JSON.stringify(beforeLate) === JSON.stringify(await finishes()),
+  '兜底后迟到的消息只更新文案，不重复结算');
+  await page.evaluate(async () => {
+    const { eventSource } = SillyTavern.getContext();
+    await eventSource.emit('generation_started', 'normal', {}, false);
+    await eventSource.emit('generation_stopped');
+  });
+  const beforeStopMessage = await finishes();
+  await page.evaluate(() => SillyTavern.getContext().eventSource.emit('message_received', 5, 'normal'));
+  check(await page.evaluate(() => navigator.mediaSession.metadata?.artist === '酒馆 · 已停止生成')
+    && beforeStopMessage.at(-1)?.startsWith('stopped · ') && JSON.stringify(beforeStopMessage) === JSON.stringify(await finishes()),
+  '停止后迟到的消息不会覆盖文案或重复结算');
 
   // 加入 VIP 歌（取不到地址），song1 播完后应跳过它并停在无可播
   // 登录
@@ -501,6 +527,39 @@ const check = (cond, msg) => { console.log(`${cond ? 'PASS' : 'FAIL'} ${msg}`); 
   check(true, '点第 451 首（后面批次里画出来的行）能播放');
 
   check(pageErrors.length === 0, `页面没有报错 ${JSON.stringify(pageErrors)}`);
+  // 在独立页面同步推进时钟，模拟后台完全停表，避免影响酒馆自身的计时。
+  const probe = await ctx.newPage();
+  await probe.route(B + '/clock-test', route => route.fulfill({ contentType: 'text/html', body: '<body></body>' }));
+  await probe.goto(B + '/clock-test');
+  const timing = await probe.evaluate(async url => {
+    const handlers = {};
+    const eventTypes = new Proxy({}, { get: (_, key) => key });
+    const eventSource = { on: (key, fn) => { handlers[key] = fn; } };
+    window.SillyTavern = { getContext: () => ({ eventSource, eventTypes }) };
+    const { gen, getLog, timed } = await import(url);
+    let now = 100;
+    let hidden = false;
+    performance.now = () => now;
+    Object.defineProperty(document, 'hidden', { get: () => hidden });
+    const visibility = value => {
+      hidden = value;
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    gen.listeners.add(timed(() => { if (gen.state === 'idle') now += 27; }));
+    handlers.GENERATION_STARTED('normal');
+    visibility(true);
+    now += 9000;
+    visibility(false);
+    handlers.GENERATION_STOPPED();
+    handlers.GENERATION_STARTED('normal');
+    now += 500;
+    handlers.MESSAGE_RECEIVED(6, 'normal');
+    return getLog().filter(e => e.name === '生成结束').map(e => e.detail);
+  }, B + entry);
+  check(timing[0]?.includes('页面最长停顿 0 ms，本扩展占用 27 ms，含后台切换'), `排除后台挂起，计入收尾一次 ${timing[0]}`);
+  check(timing[1]?.endsWith('页面最长停顿 327 ms（约 0.5s 处），本扩展占用 27 ms'), `前台峰值和新一轮标记 ${timing[1]}`);
+  await probe.close();
+
   console.log(failures ? `\n${failures} FAILED` : '\nALL PASSED');
   await browser.close();
   process.exit(failures ? 1 : 0);

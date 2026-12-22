@@ -2,7 +2,7 @@
 // 只用一个 <audio>，不经过 Web Audio（AudioContext 在 iOS 后台会被挂起）。
 import {
     api, getAudio, unlock, isUnlocked, playSilence, isSilence,
-    store, settings, KEYS, log, gen, genRecentlyActive, miniBar,
+    store, settings, KEYS, log, timed, gen, genRecentlyActive, miniBar,
 } from './index.js';
 
 const MAX_FAIL_STREAK = 5;
@@ -94,14 +94,14 @@ function recoverSilent() {
         return;
     }
     if (recoveryTimer) return;
-    recoveryTimer = setTimeout(() => {
+    recoveryTimer = setTimeout(timed(() => {
         recoveryTimer = null;
         if (!silentMode || !silentActive || !settings.autoResume || userPaused || needsGesture
             || !isSilence() || (!audio.paused && !audio.error)) return;
         recoveryTimes.push(Date.now());
         log('尝试恢复静音保活');
         playSilence(silentError);
-    }, [800, 2000, 5000][recoveryTimes.length]);
+    }), [800, 2000, 5000][recoveryTimes.length]);
 }
 
 function resetRecovery() {
@@ -553,7 +553,7 @@ function consumePlannedNext() {
 let prefetchTimer;
 function schedulePrefetch() {
     clearTimeout(prefetchTimer);
-    prefetchTimer = setTimeout(() => prefetch().catch(() => { }), 1500);
+    prefetchTimer = setTimeout(timed(() => prefetch().catch(() => { })), 1500);
 }
 
 /** 当前曲目开始后预取下一首的地址；遇到放不了的往后再找几首。 */
@@ -626,16 +626,16 @@ async function maybeLoadMore() {
 // ---------- <audio> 事件 ----------
 
 function bindAudio() {
-    audio.addEventListener('loadedmetadata', () => {
+    audio.addEventListener('loadedmetadata', timed(() => {
         if (isSilence()) return;
         if (pendingSeek > 0 && Number.isFinite(audio.duration) && pendingSeek < audio.duration - 2) {
             audio.currentTime = pendingSeek;
         }
         pendingSeek = 0;
         updatePositionState(true);
-    });
+    }));
 
-    audio.addEventListener('playing', () => {
+    audio.addEventListener('playing', timed(() => {
         if (silentMode && isSilence()) {
             if (userPaused) return void audio.pause();
             if (!silentActive) return;
@@ -652,9 +652,9 @@ function bindAudio() {
         updatePositionState(true);
         emit();
         schedulePrefetch();
-    });
+    }));
 
-    audio.addEventListener('pause', () => {
+    audio.addEventListener('pause', timed(() => {
         if (silentMode && isSilence()) {
             if (!audio.paused) return;
             miniBar.set({ playing: false });
@@ -674,17 +674,17 @@ function bindAudio() {
         if (audio.ended) return;
         log('暂停', userPaused ? '手动' : '被系统或其他声音打断');
         maybeAutoResume();
-    });
+    }));
 
-    audio.addEventListener('ended', () => {
+    audio.addEventListener('ended', timed(() => {
         if (silentMode) return void recoverSilent();
         if (isSilence() || !current) return;
         log('播完', current.track.name);
         if (state.mode === 'one') startIndex(state.index, { reason: '单曲循环' });
         else advance('自动');
-    });
+    }));
 
-    audio.addEventListener('timeupdate', () => {
+    audio.addEventListener('timeupdate', timed(() => {
         if (isSilence() || !current) return;
         savePosition(false);
         updatePositionState(false);
@@ -693,9 +693,9 @@ function bindAudio() {
             && !(prefetched && isFresh(prefetched.info, 60))) {
             prefetch().catch(() => { });
         }
-    });
+    }));
 
-    audio.addEventListener('error', () => {
+    audio.addEventListener('error', timed(() => {
         if (silentMode) return void recoverSilent();
         if (isSilence() || !current) return;
         const track = current.track;
@@ -722,7 +722,7 @@ function bindAudio() {
             return;
         }
         skipBroken(state.index, track, { url: null, error: `播放出错（${message}）` });
-    });
+    }));
 }
 
 /** 生成完成前后被提示音之类打断时，自动接着放（20 秒内最多 2 次，避免和别的声音来回抢）。 */
@@ -732,13 +732,13 @@ function maybeAutoResume() {
     autoResumes = autoResumes.filter(t => now - t < 20000);
     if (autoResumes.length >= 2) return;
     autoResumes.push(now);
-    setTimeout(() => {
+    setTimeout(timed(() => {
         if (!audio.paused || userPaused) return;
         if (!silentMode && current && !isSilence()) {
             log('自动恢复播放');
             audio.play().catch(onPlayRejected);
         }
-    }, 800);
+    }), 800);
 }
 
 // ---------- Media Session（锁屏 / 控制中心） ----------
